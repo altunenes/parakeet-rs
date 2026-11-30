@@ -113,6 +113,15 @@ for piece in audio.chunks(chunk) {
 }
 print!("{}", model.flush()?);
 ```
+
+Rescoring (ONNX Runtime backend): `decode_offline` keeps the decode, and `score_pieces` gives the
+log-probability of other spellings over the same frames, e.g. to prefer a name from a user's vocabulary.
+```rust
+let decode = model.decode_offline(audio, 16000, 1)?;
+// a word that starts at token `from` and spans encoder frames 12..19 (80 ms each)
+let candidates = vec![model.vocab().encode("Kaliko"), model.vocab().encode("Kaligo")];
+let log_probs = model.score_pieces(&decode, from, 12..19, &candidates)?;
+```
 </details>
 
 <details>

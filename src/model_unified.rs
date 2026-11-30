@@ -3,8 +3,8 @@ use crate::burn_backend::unified::{UnifiedDecoderJoint, UnifiedEncoder};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 #[cfg(feature = "ort")]
-use crate::tensor_utils::{extract_3d_f32, extract_flat_f32, extract_scalar_i64};
-use ndarray::{Array1, Array2, Array3};
+use crate::tensor_utils::{extract_3d_f32, extract_4d_f32, extract_flat_f32, extract_scalar_i64};
+use ndarray::{Array1, Array2, Array3, Array4};
 #[cfg(feature = "ort")]
 use ort::session::Session;
 use std::path::{Path, PathBuf};
@@ -217,6 +217,62 @@ impl ParakeetUnifiedModel {
                 state_1.view(),
                 state_2.view(),
             ),
+        }
+    }
+
+    /// Joint logits over every encoder frame in `frames` `(1, hidden, T)` and every
+    /// prefix of each target sequence, all from the same predictor state, in one run.
+    /// Each sequence starts with the token the predictor consumes first. Returns
+    /// `(batch, T, longest target, vocab)`; shorter targets are padded with blank.
+    pub fn run_joint_grid(
+        &mut self,
+        frames: &Array3<f32>,
+        targets: &[Vec<i32>],
+        state_1: &Array3<f32>,
+        state_2: &Array3<f32>,
+    ) -> Result<Array4<f32>> {
+        let batch = targets.len();
+        let time = frames.shape()[2];
+        let max_len = targets.iter().map(Vec::len).max().unwrap_or(0);
+        if batch == 0 || max_len == 0 || time == 0 {
+            return Err(Error::Model("run_joint_grid: empty input".into()));
+        }
+        match &mut self.decoder_joint {
+            #[cfg(feature = "ort")]
+            DecoderJoint::Ort(session) => {
+                let repeat = |state: &Array3<f32>| {
+                    let (layers, dim) = (state.shape()[0], state.shape()[2]);
+                    state
+                        .broadcast((layers, batch, dim))
+                        .map(|s| s.to_owned())
+                        .ok_or_else(|| Error::Model("run_joint_grid: bad state shape".into()))
+                };
+                let encoder = frames
+                    .broadcast((batch, frames.shape()[1], time))
+                    .ok_or_else(|| Error::Model("run_joint_grid: bad frame shape".into()))?
+                    .to_owned();
+                let blank = self.config.blank_id as i32;
+                let padded = Array2::from_shape_fn((batch, max_len), |(b, u)| {
+                    targets[b].get(u).copied().unwrap_or(blank)
+                });
+                let lengths = Array1::from_iter(targets.iter().map(|t| t.len() as i32));
+
+                let outputs = session.run(ort::inputs![
+                    "encoder_outputs" => ort::value::Value::from_array(encoder)?,
+                    "targets" => ort::value::Value::from_array(padded)?,
+                    "target_length" => ort::value::Value::from_array(lengths)?,
+                    "input_states_1" => ort::value::Value::from_array(repeat(state_1)?)?,
+                    "input_states_2" => ort::value::Value::from_array(repeat(state_2)?)?
+                ])?;
+                extract_4d_f32(&outputs["outputs"], "joint logits")
+            }
+            #[cfg(feature = "burn")]
+            DecoderJoint::Burn(_) => {
+                let _ = (state_1, state_2);
+                Err(Error::Model(
+                    "run_joint_grid is only available on the ONNX Runtime backend".into(),
+                ))
+            }
         }
     }
 }
