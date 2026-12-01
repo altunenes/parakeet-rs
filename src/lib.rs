@@ -105,7 +105,9 @@ pub use model_nemotron::{NemotronEncoderCache, NemotronModel, NemotronModelConfi
 pub use model_unified::{ParakeetUnifiedModel, UnifiedModelConfig};
 pub use nemotron::{Nemotron, NemotronHandle, NemotronMode, SentencePieceVocab, TokenInfo};
 pub use parakeet_eou::{ParakeetEOU, ParakeetEOUHandle};
-pub use parakeet_unified::{ParakeetUnified, ParakeetUnifiedHandle, UnifiedStreamingConfig};
+pub use parakeet_unified::{
+    OfflineDecode, ParakeetUnified, ParakeetUnifiedHandle, UnifiedStreamingConfig,
+};
 
 #[cfg(feature = "sortformer")]
 pub use multitalker_tdt::{MultitalkerTDT, MultitalkerTDTConfig, SpeakerUtterance};

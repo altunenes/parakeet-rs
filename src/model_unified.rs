@@ -3,8 +3,8 @@ use crate::burn_backend::unified::{UnifiedDecoderJoint, UnifiedEncoder};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 #[cfg(feature = "ort")]
-use crate::tensor_utils::{extract_3d_f32, extract_flat_f32, extract_scalar_i64};
-use ndarray::{Array1, Array2, Array3};
+use crate::tensor_utils::{extract_3d_f32, extract_4d_f32, extract_flat_f32, extract_scalar_i64};
+use ndarray::{s, Array1, Array2, Array3, Array4};
 #[cfg(feature = "ort")]
 use ort::session::Session;
 use std::path::{Path, PathBuf};
@@ -217,6 +217,113 @@ impl ParakeetUnifiedModel {
                 state_1.view(),
                 state_2.view(),
             ),
+        }
+    }
+
+    /// Joint logits over every encoder frame in `frames` `(1, hidden, T)` and every
+    /// prefix of each target sequence, all from the same predictor state. Each sequence
+    /// starts with the token the predictor consumes first. Returns
+    /// `(batch, T, longest target, vocab)`; shorter targets are padded with blank.
+    /// The decoder/joint takes one target token per call, so this runs one prefix
+    /// level at a time.
+    pub fn run_joint_grid(
+        &mut self,
+        frames: &Array3<f32>,
+        targets: &[Vec<i32>],
+        state_1: &Array3<f32>,
+        state_2: &Array3<f32>,
+    ) -> Result<Array4<f32>> {
+        let batch = targets.len();
+        let time = frames.shape()[2];
+        let max_len = targets.iter().map(Vec::len).max().unwrap_or(0);
+        if batch == 0 || max_len == 0 || time == 0 {
+            return Err(Error::Model("run_joint_grid: empty input".into()));
+        }
+        let repeat = |state: &Array3<f32>| {
+            let (layers, dim) = (state.shape()[0], state.shape()[2]);
+            state
+                .broadcast((layers, batch, dim))
+                .map(|s| s.to_owned())
+                .ok_or_else(|| Error::Model("run_joint_grid: bad state shape".into()))
+        };
+        let (mut state_1, mut state_2) = (repeat(state_1)?, repeat(state_2)?);
+        let blank = self.config.blank_id as i32;
+        let mut grid: Option<Array4<f32>> = None;
+        for u in 0..max_len {
+            let tokens: Vec<i32> = targets
+                .iter()
+                .map(|t| t.get(u).copied().unwrap_or(blank))
+                .collect();
+            let (logits, next_1, next_2) = self.joint_level(frames, &tokens, &state_1, &state_2)?;
+            let vocab = logits.shape()[2];
+            grid.get_or_insert_with(|| Array4::zeros((batch, time, max_len, vocab)))
+                .slice_mut(s![.., .., u, ..])
+                .assign(&logits);
+            (state_1, state_2) = (next_1, next_2);
+        }
+        grid.ok_or_else(|| Error::Model("run_joint_grid: empty input".into()))
+    }
+
+    /// One target token per sequence over every frame: logits `(batch, T, vocab)` and
+    /// the states after consuming the tokens. `state_*` are `(layers, batch, hidden)`.
+    fn joint_level(
+        &mut self,
+        frames: &Array3<f32>,
+        tokens: &[i32],
+        state_1: &Array3<f32>,
+        state_2: &Array3<f32>,
+    ) -> Result<(Array3<f32>, Array3<f32>, Array3<f32>)> {
+        let (batch, time) = (tokens.len(), frames.shape()[2]);
+        match &mut self.decoder_joint {
+            #[cfg(feature = "ort")]
+            DecoderJoint::Ort(session) => {
+                let encoder = frames
+                    .broadcast((batch, frames.shape()[1], time))
+                    .ok_or_else(|| Error::Model("run_joint_grid: bad frame shape".into()))?
+                    .to_owned();
+                let targets = Array2::from_shape_vec((batch, 1), tokens.to_vec())
+                    .map_err(|e| Error::Model(format!("run_joint_grid: {e}")))?;
+                let outputs = session.run(ort::inputs![
+                    "encoder_outputs" => ort::value::Value::from_array(encoder)?,
+                    "targets" => ort::value::Value::from_array(targets)?,
+                    "target_length" => ort::value::Value::from_array(Array1::from_elem(batch, 1i32))?,
+                    "input_states_1" => ort::value::Value::from_array(state_1.clone())?,
+                    "input_states_2" => ort::value::Value::from_array(state_2.clone())?
+                ])?;
+                let logits = extract_4d_f32(&outputs["outputs"], "joint logits")?;
+                if logits.shape()[..3] != [batch, time, 1] {
+                    return Err(Error::Model(format!(
+                        "run_joint_grid: unexpected joint output shape {:?}",
+                        logits.shape()
+                    )));
+                }
+                Ok((
+                    logits.index_axis_move(ndarray::Axis(2), 0),
+                    extract_3d_f32(&outputs["output_states_1"], "state_1")?,
+                    extract_3d_f32(&outputs["output_states_2"], "state_2")?,
+                ))
+            }
+            #[cfg(feature = "burn")]
+            DecoderJoint::Burn(decoder) => {
+                let mut logits = Vec::new();
+                let (mut next_1, mut next_2) = (state_1.clone(), state_2.clone());
+                for (b, &token) in tokens.iter().enumerate() {
+                    let s1 = state_1.slice(s![.., b..b + 1, ..]);
+                    let s2 = state_2.slice(s![.., b..b + 1, ..]);
+                    for t in 0..time {
+                        let frame = frames.slice(s![.., .., t..t + 1]);
+                        let (row, n1, n2) = decoder.step(frame, token, s1, s2)?;
+                        logits.extend(row);
+                        // The new state does not depend on the frame.
+                        next_1.slice_mut(s![.., b..b + 1, ..]).assign(&n1);
+                        next_2.slice_mut(s![.., b..b + 1, ..]).assign(&n2);
+                    }
+                }
+                let vocab = logits.len() / (batch * time).max(1);
+                let logits = Array3::from_shape_vec((batch, time, vocab), logits)
+                    .map_err(|e| Error::Model(format!("run_joint_grid: {e}")))?;
+                Ok((logits, next_1, next_2))
+            }
         }
     }
 }

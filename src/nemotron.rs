@@ -4,6 +4,7 @@ use crate::execution::ModelConfig as ExecutionConfig;
 use crate::model_nemotron::{NemotronEncoderCache, NemotronModel};
 use crate::timestamps::{process_timestamps, rebuild_text, TimestampMode};
 use ndarray::{s, Array2, Array3};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -142,6 +143,9 @@ pub enum NemotronMode {
 /// Note that, our vocab.rs cannot parse protobuf format. I haven't test it with digit spacing yet, at least for this initial impl.
 pub struct SentencePieceVocab {
     pieces: Vec<String>,
+    /// Piece scores from the model; for a BPE model, the merge priority.
+    scores: Vec<f32>,
+    ids: HashMap<String, usize>,
 }
 
 impl SentencePieceVocab {
@@ -152,11 +156,16 @@ impl SentencePieceVocab {
         file.read_to_end(&mut data)
             .map_err(|e| Error::Tokenizer(format!("Failed to read tokenizer.model: {e}")))?;
 
-        let pieces = Self::parse_sentencepiece_model(&data)?;
-        Ok(Self { pieces })
+        let (pieces, scores) = Self::parse_sentencepiece_model(&data)?.into_iter().unzip();
+        Ok(Self::from_pieces(pieces, scores))
     }
 
-    fn parse_sentencepiece_model(data: &[u8]) -> Result<Vec<String>> {
+    fn from_pieces(pieces: Vec<String>, scores: Vec<f32>) -> Self {
+        let ids = pieces.iter().enumerate().map(|(i, p)| (p.clone(), i)).collect();
+        Self { pieces, scores, ids }
+    }
+
+    fn parse_sentencepiece_model(data: &[u8]) -> Result<Vec<(String, f32)>> {
         let mut pieces = Vec::new();
         let mut pos = 0;
 
@@ -204,9 +213,10 @@ impl SentencePieceVocab {
         Ok(pieces)
     }
 
-    fn parse_piece_message(data: &[u8]) -> Result<String> {
+    fn parse_piece_message(data: &[u8]) -> Result<(String, f32)> {
         let mut pos = 0;
         let mut piece = String::new();
+        let mut score = 0.0f32;
 
         while pos < data.len() {
             let (field_header, bytes_read) = Self::read_varint(&data[pos..])?;
@@ -225,6 +235,11 @@ impl SentencePieceVocab {
                     }
                     pos += len as usize;
                 }
+                (2, 5) if pos + 4 <= data.len() => {
+                    let bytes = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
+                    score = f32::from_le_bytes(bytes);
+                    pos += 4;
+                }
                 (_, 0) => {
                     let (_, bytes_read) = Self::read_varint(&data[pos..])?;
                     pos += bytes_read;
@@ -239,7 +254,7 @@ impl SentencePieceVocab {
             }
         }
 
-        Ok(piece)
+        Ok((piece, score))
     }
 
     fn read_varint(data: &[u8]) -> Result<(u64, usize)> {
@@ -283,6 +298,50 @@ impl SentencePieceVocab {
 
     pub fn size(&self) -> usize {
         self.pieces.len()
+    }
+
+    /// The piece for `id` as stored in the model, with `\u{2581}` marking a word start.
+    pub fn piece(&self, id: usize) -> Option<&str> {
+        self.pieces.get(id).map(String::as_str)
+    }
+
+    /// Token ids for `text`, the way SentencePiece's BPE encodes it: each
+    /// whitespace-separated word starts with `\u{2581}` and as single characters,
+    /// then the adjacent pair whose merge is the highest-scoring piece is merged
+    /// until no pair is a piece. A run of chrs with no piece becomes one id 0
+    /// (`<unk>`). note that, no NFKC norm is applied, unlike SentencePiece.
+    pub fn encode(&self, text: &str) -> Vec<usize> {
+        let mut ids = Vec::new();
+        for word in text.split_whitespace() {
+            let mut parts: Vec<String> = std::iter::once('\u{2581}')
+                .chain(word.chars())
+                .map(String::from)
+                .collect();
+            loop {
+                let mut best: Option<(usize, f32)> = None;
+                for i in 0..parts.len().saturating_sub(1) {
+                    let merged = format!("{}{}", parts[i], parts[i + 1]);
+                    if let Some(&id) = self.ids.get(&merged) {
+                        let score = self.scores[id];
+                        if best.is_none_or(|(_, s)| score > s) {
+                            best = Some((i, score));
+                        }
+                    }
+                }
+                let Some((i, _)) = best else { break };
+                let right = parts.remove(i + 1);
+                parts[i].push_str(&right);
+            }
+            let mut last = None;
+            for part in &parts {
+                let id = self.ids.get(part).copied().unwrap_or(0);
+                if !(id == 0 && last == Some(0)) {
+                    ids.push(id);
+                }
+                last = Some(id);
+            }
+        }
+        ids
     }
 
     /// Token IDs whose SentencePiece pieces look like language tags
@@ -1005,5 +1064,41 @@ mod tests {
             .map(|idx| log_softmax_at(&logits, idx, m).exp())
             .sum();
         assert!((total - 1.0).abs() < 1e-5, "probabilities must sum to 1, got {total}");
+    }
+
+    fn vocab(pieces: &[(&str, f32)]) -> SentencePieceVocab {
+        let (pieces, scores) = pieces.iter().map(|&(p, s)| (p.to_string(), s)).unzip();
+        SentencePieceVocab::from_pieces(pieces, scores)
+    }
+
+    #[test]
+    fn encode_merges_the_best_scoring_pair_first() {
+        let vocab = vocab(&[
+            ("<unk>", 0.0),
+            ("\u{2581}", -1.0),
+            ("a", -2.0),
+            ("b", -2.0),
+            ("c", -2.0),
+            ("\u{2581}a", -5.0),
+            ("bc", -3.0),
+            ("\u{2581}abc", -4.0),
+            ("ab", -6.0),
+        ]);
+        // "bc" outscores "\u{2581}a" and "ab", so the word ends as one piece.
+        assert_eq!(vocab.encode("abc"), vec![7]);
+        assert_eq!(vocab.encode("ab ba"), vec![5, 3, 1, 3, 2]);
+        assert_eq!(vocab.encode("a?"), vec![5, 0]);
+        assert_eq!(vocab.encode("a??b"), vec![5, 0, 3]);
+        assert_eq!(vocab.decode(&vocab.encode("abc ab")), "abc ab");
+    }
+
+    #[test]
+    fn piece_messages_keep_their_score() {
+        let mut message = vec![0x0a, 2, b'a', b'b', 0x15];
+        message.extend_from_slice(&(-3.5f32).to_le_bytes());
+        message.extend_from_slice(&[0x18, 1]);
+        let (piece, score) = SentencePieceVocab::parse_piece_message(&message).unwrap();
+        assert_eq!(piece, "ab");
+        assert_eq!(score, -3.5);
     }
 }

@@ -8,6 +8,7 @@ use crate::nemotron::SentencePieceVocab;
 use crate::timestamps::{process_timestamps, TimestampMode};
 use crate::transcriber::Transcriber;
 use ndarray::Array3;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -409,8 +410,13 @@ impl ParakeetUnified {
 
             let absolute_frame_offset =
                 self.next_chunk_start_sample / (HOP_LENGTH * SUBSAMPLING_FACTOR);
-            let tokens =
-                self.decode_encoder_frames(&encoded, start_frame, end_frame, absolute_frame_offset)?;
+            let tokens = self.decode_encoder_frames(
+                &encoded,
+                start_frame,
+                end_frame,
+                absolute_frame_offset,
+                None,
+            )?;
             self.accumulated_tokens
                 .extend(tokens.iter().map(|(id, _)| *id));
             self.accumulated_timed_tokens
@@ -495,12 +501,15 @@ impl ParakeetUnified {
         self.buffer_start_sample = keep_from;
     }
 
+    /// Greedy decode of `start_frame..end_frame`. With `record`, also keeps the
+    /// predictor input that emitted each token.
     fn decode_encoder_frames(
         &mut self,
         encoder_out: &Array3<f32>,
         start_frame: usize,
         end_frame: usize,
         absolute_frame_offset: usize,
+        mut record: Option<&mut Vec<PredictorState>>,
     ) -> Result<Vec<(usize, usize)>> {
         let mut tokens = Vec::new();
         let hidden_dim = encoder_out.shape()[1];
@@ -542,6 +551,9 @@ impl ParakeetUnified {
                 }
 
                 tokens.push((token_id, absolute_frame));
+                if let Some(record) = record.as_deref_mut() {
+                    record.push(self.predictor_state());
+                }
                 self.last_token = token_id as i32;
                 self.state_1 = new_state_1;
                 self.state_2 = new_state_2;
@@ -584,6 +596,31 @@ impl ParakeetUnified {
         channels: u16,
         mode: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
+        let (encoded, frame_count) = self.encode_offline(audio, sample_rate, channels)?;
+        let tokens = self.decode_encoder_frames(&encoded, 0, frame_count, 0, None)?;
+        self.accumulated_tokens = tokens.iter().map(|(id, _)| *id).collect();
+        self.accumulated_timed_tokens = self.tokens_to_timed(&tokens);
+
+        let text = self.get_transcript();
+        let timed = match mode {
+            Some(m) => process_timestamps(&self.accumulated_timed_tokens, m),
+            None => self.accumulated_timed_tokens.clone(),
+        };
+
+        Ok(TranscriptionResult {
+            text,
+            tokens: timed,
+        })
+    }
+
+    /// Resets the stream and runs the encoder over the whole of `audio`; returns
+    /// the encoder output and how many of its frames carry audio.
+    fn encode_offline(
+        &mut self,
+        audio: Vec<f32>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<(Array3<f32>, usize)> {
         self.reset();
 
         let features = audio::extract_features_with_cache(
@@ -601,21 +638,160 @@ impl ParakeetUnified {
             model.run_encoder(&features, self.prompt_index)?
         };
         let frame_count = (encoded_len as usize).min(encoded.shape()[2]);
-        let tokens = self.decode_encoder_frames(&encoded, 0, frame_count, 0)?;
-        self.accumulated_tokens = tokens.iter().map(|(id, _)| *id).collect();
-        self.accumulated_timed_tokens = self.tokens_to_timed(&tokens);
+        Ok((encoded, frame_count))
+    }
 
-        let text = self.get_transcript();
-        let timed = match mode {
-            Some(m) => process_timestamps(&self.accumulated_timed_tokens, m),
-            None => self.accumulated_timed_tokens.clone(),
-        };
+    fn predictor_state(&self) -> PredictorState {
+        PredictorState {
+            last_token: self.last_token,
+            state_1: self.state_1.clone(),
+            state_2: self.state_2.clone(),
+        }
+    }
 
-        Ok(TranscriptionResult {
-            text,
-            tokens: timed,
+    /// The tokenizer, to encode candidate text and read tokens back.
+    pub fn vocab(&self) -> &SentencePieceVocab {
+        &self.vocab
+    }
+
+    /// An offline greedy decode, like [`Self::transcribe_audio`], that keeps what
+    /// [`Self::score_pieces`] needs to rescore spans of it afterwards.
+    pub fn decode_offline(
+        &mut self,
+        audio: Vec<f32>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<OfflineDecode> {
+        let (encoded, frame_count) = self.encode_offline(audio, sample_rate, channels)?;
+        let mut states = Vec::new();
+        let tokens = self.decode_encoder_frames(&encoded, 0, frame_count, 0, Some(&mut states))?;
+        states.push(self.predictor_state());
+        Ok(OfflineDecode {
+            tokens,
+            frame_count,
+            states,
+            encoded,
         })
     }
+
+    /// Log-probability (nats) of each candidate being exactly what the model emits
+    /// over the encoder `frames` of `decode`, starting from the predictor state
+    /// before `decode.tokens[from]` (`from == decode.tokens.len()` starts after the
+    /// last token). Sums over every alignment (the RNN-T forward algorithm) and ends
+    /// with a blank on the last frame. All candidates share one decoder/joint run.
+    pub fn score_pieces(
+        &self,
+        decode: &OfflineDecode,
+        from: usize,
+        frames: Range<usize>,
+        candidates: &[Vec<usize>],
+    ) -> Result<Vec<f32>> {
+        let state = decode.states.get(from).ok_or_else(|| {
+            Error::Config(format!(
+                "score_pieces: token {from} is past the end of the decode"
+            ))
+        })?;
+        let end = frames.end.min(decode.frame_count);
+        if frames.start >= end || candidates.is_empty() {
+            return Err(Error::Config(
+                "score_pieces needs at least one frame and one candidate".into(),
+            ));
+        }
+        let span = decode
+            .encoded
+            .slice(ndarray::s![.., .., frames.start..end])
+            .to_owned();
+        let targets: Vec<Vec<i32>> = candidates
+            .iter()
+            .map(|pieces| {
+                std::iter::once(state.last_token)
+                    .chain(pieces.iter().map(|&id| id as i32))
+                    .collect()
+            })
+            .collect();
+        let logits = {
+            let mut model = self
+                .model
+                .lock()
+                .map_err(|e| Error::Model(format!("Failed to acquire model lock: {e}")))?;
+            model.run_joint_grid(&span, &targets, &state.state_1, &state.state_2)?
+        };
+        let (batch, time, max_u, vocab) = logits.dim();
+        let flat = logits
+            .as_slice()
+            .filter(|_| batch == candidates.len() && vocab > self.blank_id);
+        let Some(flat) = flat else {
+            return Err(Error::Model(format!(
+                "score_pieces: unexpected joint output shape {:?}",
+                logits.shape()
+            )));
+        };
+        Ok(candidates
+            .iter()
+            .enumerate()
+            .map(|(b, pieces)| {
+                rnnt_log_likelihood(time, pieces, self.blank_id, |t, u| {
+                    &flat[((b * time + t) * max_u + u) * vocab..][..vocab]
+                })
+            })
+            .collect())
+    }
+}
+
+/// Predictor (decoder LSTM) input at one point of a greedy decode: the token it
+/// consumes next and the state before it.
+struct PredictorState {
+    last_token: i32,
+    state_1: Array3<f32>,
+    state_2: Array3<f32>,
+}
+
+/// A greedy offline decode that [`ParakeetUnified::score_pieces`] can rescore.
+pub struct OfflineDecode {
+    /// `(token id, encoder frame)` in emission order, blanks excluded.
+    pub tokens: Vec<(usize, usize)>,
+    /// Encoder frames that carry audio (80 ms each).
+    pub frame_count: usize,
+    /// The predictor input that emitted each token, plus the one after the last.
+    states: Vec<PredictorState>,
+    encoded: Array3<f32>,
+}
+
+/// log P(`pieces` | `time` frames) under an RNN-T, where `logits(t, u)` is the joint
+/// output at frame `t` once the predictor has consumed the first `u` pieces.
+fn rnnt_log_likelihood<'a>(
+    time: usize,
+    pieces: &[usize],
+    blank: usize,
+    logits: impl Fn(usize, usize) -> &'a [f32],
+) -> f32 {
+    let log_prob = |row: &[f32], id: usize| {
+        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let sum: f32 = row.iter().map(|v| (v - max).exp()).sum();
+        row[id] - max - sum.ln()
+    };
+    let log_add = |a: f32, b: f32| {
+        let max = a.max(b);
+        if max == f32::NEG_INFINITY {
+            return max;
+        }
+        max + ((a - max).exp() + (b - max).exp()).ln()
+    };
+    // alpha[u]: log P(the first u pieces emitted and the decoder at the current frame)
+    let mut alpha = vec![f32::NEG_INFINITY; pieces.len() + 1];
+    alpha[0] = 0.0;
+    for t in 0..time {
+        for u in 1..=pieces.len() {
+            let emit = alpha[u - 1] + log_prob(logits(t, u - 1), pieces[u - 1]);
+            alpha[u] = log_add(alpha[u], emit);
+        }
+        if t + 1 < time {
+            for (u, a) in alpha.iter_mut().enumerate() {
+                *a += log_prob(logits(t, u), blank);
+            }
+        }
+    }
+    alpha[pieces.len()] + log_prob(logits(time - 1, pieces.len()), blank)
 }
 
 impl Transcriber for ParakeetUnified {
@@ -632,7 +808,56 @@ impl Transcriber for ParakeetUnified {
 
 #[cfg(test)]
 mod tests {
-    use super::UnifiedStreamingConfig;
+    use super::{UnifiedStreamingConfig, rnnt_log_likelihood};
+
+    /// P(`pieces`) summed over every alignment, enumerated one by one.
+    fn sum_over_alignments(
+        time: usize,
+        pieces: &[usize],
+        blank: usize,
+        logits: &dyn Fn(usize, usize) -> Vec<f32>,
+    ) -> f64 {
+        let p = |t: usize, u: usize, id: usize| {
+            let row = logits(t, u);
+            let total: f64 = row.iter().map(|&v| (v as f64).exp()).sum();
+            (row[id] as f64).exp() / total
+        };
+        fn walk(
+            t: usize,
+            u: usize,
+            time: usize,
+            pieces: &[usize],
+            blank: usize,
+            p: &dyn Fn(usize, usize, usize) -> f64,
+        ) -> f64 {
+            let mut total = 0.0;
+            if u < pieces.len() {
+                total += p(t, u, pieces[u]) * walk(t, u + 1, time, pieces, blank, p);
+            }
+            if t + 1 < time {
+                total += p(t, u, blank) * walk(t + 1, u, time, pieces, blank, p);
+            } else if u == pieces.len() {
+                total += p(t, u, blank);
+            }
+            total
+        }
+        walk(0, 0, time, pieces, blank, &p)
+    }
+
+    #[test]
+    fn forward_algorithm_matches_summing_every_alignment() {
+        let (vocab, blank, max_u) = (5, 4, 3);
+        let rows: Vec<f32> = (0..4 * max_u * vocab)
+            .map(|i| ((i * 37 % 11) as f32 - 5.0) * 0.3)
+            .collect();
+        let row = |t: usize, u: usize| &rows[(t * max_u + u) * vocab..][..vocab];
+        let cases = [(1, vec![]), (1, vec![2]), (3, vec![1, 0]), (4, vec![3]), (4, vec![0, 2])];
+        for (time, pieces) in cases {
+            let fast = rnnt_log_likelihood(time, &pieces, blank, row);
+            let slow = sum_over_alignments(time, &pieces, blank, &|t, u| row(t, u).to_vec()).ln();
+            assert!((fast as f64 - slow).abs() < 1e-4, "T={time} {pieces:?}: {fast} vs {slow}");
+        }
+    }
 
     #[test]
     fn default_streaming_profile_aligns_to_subsampling() {
