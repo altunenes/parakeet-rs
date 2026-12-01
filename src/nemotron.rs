@@ -308,7 +308,8 @@ impl SentencePieceVocab {
     /// Token ids for `text`, the way SentencePiece's BPE encodes it: each
     /// whitespace-separated word starts with `\u{2581}` and as single characters,
     /// then the adjacent pair whose merge is the highest-scoring piece is merged
-    /// until no pair is a piece. A character with no piece becomes id 0 (`<unk>`).
+    /// until no pair is a piece. A run of chrs with no piece becomes one id 0
+    /// (`<unk>`). note that, no NFKC norm is applied, unlike SentencePiece.
     pub fn encode(&self, text: &str) -> Vec<usize> {
         let mut ids = Vec::new();
         for word in text.split_whitespace() {
@@ -331,7 +332,14 @@ impl SentencePieceVocab {
                 let right = parts.remove(i + 1);
                 parts[i].push_str(&right);
             }
-            ids.extend(parts.iter().map(|p| self.ids.get(p).copied().unwrap_or(0)));
+            let mut last = None;
+            for part in &parts {
+                let id = self.ids.get(part).copied().unwrap_or(0);
+                if !(id == 0 && last == Some(0)) {
+                    ids.push(id);
+                }
+                last = Some(id);
+            }
         }
         ids
     }
@@ -1080,6 +1088,7 @@ mod tests {
         assert_eq!(vocab.encode("abc"), vec![7]);
         assert_eq!(vocab.encode("ab ba"), vec![5, 3, 1, 3, 2]);
         assert_eq!(vocab.encode("a?"), vec![5, 0]);
+        assert_eq!(vocab.encode("a??b"), vec![5, 0, 3]);
         assert_eq!(vocab.decode(&vocab.encode("abc ab")), "abc ab");
     }
 
