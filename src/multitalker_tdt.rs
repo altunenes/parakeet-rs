@@ -80,6 +80,13 @@ impl MultitalkerTDT {
         self
     }
 
+    /// Words or phrases the model should prefer, like names. Casing doesn't matter. `alpha`
+    /// sets how strong the boost is, and an empty list turns it off. Same as
+    /// [`ParakeetTDT::set_hotwords`], used for every speaker.
+    pub fn set_hotwords(&mut self, phrases: &[&str], alpha: f32) {
+        self.model.set_hotwords(phrases, alpha);
+    }
+
     /// 16 kHz only. Overlapping speech gives overlapping utterances.
     pub fn transcribe(
         &mut self,

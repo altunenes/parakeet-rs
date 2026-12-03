@@ -14,6 +14,7 @@
 use crate::decoder::{TimedToken, TranscriptionResult};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
+use crate::hotwords::Hotwords;
 use crate::model_multitalker::{MultitalkerEncoderCache, MultitalkerModel};
 use crate::nemotron::SentencePieceVocab;
 use crate::sortformer::{Sortformer, NUM_SPEAKERS};
@@ -70,6 +71,8 @@ struct SpeakerInstance {
     /// Each entry is (token_id, absolute_encoder_frame).
     accumulated_tokens: Vec<(usize, usize)>,
     speaker_id: usize,
+    /// Where this speaker is in the hotword phrases.
+    hotword_state: usize,
 }
 
 impl SpeakerInstance {
@@ -86,6 +89,7 @@ impl SpeakerInstance {
             last_token: BLANK_ID as i32,
             accumulated_tokens: Vec::new(),
             speaker_id,
+            hotword_state: 0,
         }
     }
 }
@@ -206,6 +210,8 @@ pub struct MultitalkerASR {
     audio_buffer: Vec<f32>,
     audio_processed: usize,
     chunk_idx: usize,
+    /// The hotwords and their alpha, see [`MultitalkerASR::set_hotwords`].
+    hotwords: Option<(Hotwords, f32)>,
 }
 
 impl MultitalkerASR {
@@ -244,7 +250,24 @@ impl MultitalkerASR {
             audio_buffer: Vec::new(),
             audio_processed: 0,
             chunk_idx: 0,
+            hotwords: None,
         })
+    }
+
+    /// Words or phrases the model should prefer, like names. Casing doesn't matter. `alpha`
+    /// sets how strong the boost is, and an empty list turns it off. Applies from the next
+    /// chunk, for every speaker.
+    ///
+    /// A good start is `alpha` 1.5 for up to about 100 phrases and 1.0 for about 1000.
+    /// Above 2, normal words start to get replaced by phrases.
+    ///
+    /// The boost only changes which token is written. It doesn't change when the model
+    /// writes one.
+    pub fn set_hotwords(&mut self, phrases: &[&str], alpha: f32) {
+        self.hotwords = Hotwords::from_phrases(phrases, &self.vocab).map(|h| (h, alpha));
+        for speaker in &mut self.speakers {
+            speaker.hotword_state = 0;
+        }
     }
 
     /// Reset all state for a new utterance.
@@ -572,10 +595,16 @@ impl MultitalkerASR {
                     &self.speakers[spk_idx].state_2,
                 )?;
 
-                let (max_idx, _) = crate::tensor_utils::argmax_f32(logits.iter().copied());
+                let (mut max_idx, _) = crate::tensor_utils::argmax_f32(logits.iter().copied());
 
                 if max_idx == BLANK_ID {
                     break;
+                }
+                if let Some((hotwords, alpha)) = &self.hotwords {
+                    let speaker = &mut self.speakers[spk_idx];
+                    let non_blank: Vec<f32> = logits.iter().take(BLANK_ID).copied().collect();
+                    (max_idx, speaker.hotword_state) =
+                        hotwords.pick(speaker.hotword_state, *alpha, &non_blank);
                 }
 
                 tokens.push((max_idx, absolute_frame));

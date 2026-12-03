@@ -1,6 +1,8 @@
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
+use crate::hotwords::Hotwords;
 use crate::model_eou::{EncoderCache, ParakeetEOUModel};
+use crate::nemotron::SentencePieceVocab;
 use ndarray::{s, Array2, Array3};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -49,6 +51,9 @@ pub struct ParakeetEOU {
     last_token: Array2<i32>,
     audio_buffer: VecDeque<f32>,
     buffer_size_samples: usize,
+    /// The hotwords and their alpha, see [`ParakeetEOU::set_hotwords`].
+    hotwords: Option<(Arc<Hotwords>, f32)>,
+    hotword_state: usize,
 }
 
 impl ParakeetEOUHandle {
@@ -131,7 +136,29 @@ impl ParakeetEOU {
             last_token: Array2::from_elem((1, 1), handle.blank_id),
             audio_buffer: VecDeque::with_capacity(buffer_size_samples),
             buffer_size_samples,
+            hotwords: None,
+            hotword_state: 0,
         }
+    }
+
+    /// Words or phrases the model should prefer, like names. Casing doesn't matter. `alpha`
+    /// sets how strong the boost is, and an empty list turns it off. Applies from the next
+    /// chunk.
+    ///
+    /// A good start is `alpha` 1.0 for up to about 100 phrases and 0.5 for about 1000.
+    /// Above 2, normal words start to get replaced by phrases.
+    ///
+    /// The boost only changes which token is written. It doesn't change when the model
+    /// writes one, and it never replaces an end of utterance.
+    pub fn set_hotwords(&mut self, phrases: &[&str], alpha: f32) {
+        // tokenizer.json can't encode text for this model, so the phrases are encoded from
+        // its pieces. They are in BPE merge order, like vocab.txt.
+        let pieces = (0..self.blank_id as u32)
+            .map(|id| self.tokenizer.id_to_token(id).unwrap_or_default())
+            .collect();
+        let vocab = SentencePieceVocab::from_bpe_pieces(pieces);
+        self.hotwords = Hotwords::from_phrases(phrases, &vocab).map(|h| (Arc::new(h), alpha));
+        self.hotword_state = 0;
     }
 
     /// Blank-logit penalty: positive recovers borderline words, negative suppresses spurious emissions. Default 0.0 = off.
@@ -224,7 +251,7 @@ impl ParakeetEOU {
                 let vocab = logits.slice(s![0, 0, ..]);
 
                 let (max_idx, _) = crate::tensor_utils::argmax_f32(vocab.iter().copied());
-                let max_idx = max_idx as i32;
+                let mut max_idx = max_idx as i32;
 
                 if max_idx == self.blank_id || max_idx == 0 {
                     break;
@@ -237,6 +264,14 @@ impl ParakeetEOU {
                         return Ok(text_output + " [EOU]");
                     }
                     break;
+                }
+
+                if let Some((hotwords, alpha)) = &self.hotwords {
+                    let non_blank: Vec<f32> =
+                        vocab.iter().take(self.blank_id as usize).copied().collect();
+                    let (token, next) = hotwords.pick(self.hotword_state, *alpha, &non_blank);
+                    max_idx = token as i32;
+                    self.hotword_state = next;
                 }
 
                 if max_idx as usize >= self.tokenizer.get_vocab_size(true) {
@@ -263,6 +298,7 @@ impl ParakeetEOU {
         self.state_h.fill(0.0);
         self.state_c.fill(0.0);
         self.last_token.fill(self.blank_id);
+        self.hotword_state = 0;
         // self.audio_buffer.clear();  // DON'T clear!!
     }
 
