@@ -3,6 +3,7 @@ use crate::config::PreprocessorConfig;
 use crate::decoder::{TimedToken, TranscriptionResult};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
+use crate::hotwords::Hotwords;
 use crate::model_unified::{ParakeetUnifiedModel, UnifiedModelConfig, AUTO_PROMPT};
 use crate::nemotron::SentencePieceVocab;
 use crate::timestamps::{process_timestamps, TimestampMode};
@@ -157,6 +158,9 @@ pub struct ParakeetUnified {
     next_chunk_start_sample: usize,
     accumulated_tokens: Vec<usize>,
     accumulated_timed_tokens: Vec<TimedToken>,
+    /// The hotwords and their alpha, see [`ParakeetUnified::set_hotwords`].
+    hotwords: Option<(Arc<Hotwords>, f32)>,
+    hotword_state: usize,
 }
 
 impl ParakeetUnifiedHandle {
@@ -286,6 +290,8 @@ impl ParakeetUnified {
             next_chunk_start_sample: 0,
             accumulated_tokens: Vec::new(),
             accumulated_timed_tokens: Vec::new(),
+            hotwords: None,
+            hotword_state: 0,
         })
     }
 
@@ -324,6 +330,21 @@ impl ParakeetUnified {
         self.next_chunk_start_sample = 0;
         self.accumulated_tokens.clear();
         self.accumulated_timed_tokens.clear();
+        self.hotword_state = 0;
+    }
+
+    /// Words or phrases the model should prefer, like names. Casing doesn't matter. `alpha`
+    /// sets how strong the boost is, and an empty list turns it off. Applies from the next
+    /// chunk.
+    ///
+    /// A good start is `alpha` 1.0 for up to about 100 phrases and 0.5 for about 1000.
+    /// Above 2, words that start like a phrase get cut short.
+    ///
+    /// The boost only changes which token is written. It doesn't change when the model
+    /// writes one.
+    pub fn set_hotwords(&mut self, phrases: &[&str], alpha: f32) {
+        self.hotwords = Hotwords::from_phrases(phrases, &self.vocab).map(|h| (Arc::new(h), alpha));
+        self.hotword_state = 0;
     }
 
     pub fn get_timed_transcript(&self, mode: TimestampMode) -> TranscriptionResult {
@@ -539,7 +560,7 @@ impl ParakeetUnified {
                     &self.state_2,
                 )?;
 
-                let token_id = logits
+                let mut token_id = logits
                     .iter()
                     .enumerate()
                     .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
@@ -548,6 +569,11 @@ impl ParakeetUnified {
 
                 if token_id == self.blank_id {
                     break;
+                }
+                if let Some((hotwords, alpha)) = &self.hotwords {
+                    let non_blank: Vec<f32> = logits.iter().take(self.blank_id).copied().collect();
+                    (token_id, self.hotword_state) =
+                        hotwords.pick(self.hotword_state, *alpha, &non_blank);
                 }
 
                 tokens.push((token_id, absolute_frame));

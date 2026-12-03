@@ -1,6 +1,7 @@
 use crate::decoder::{TimedToken, TranscriptionResult};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
+use crate::hotwords::Hotwords;
 use crate::model_nemotron::{NemotronEncoderCache, NemotronModel};
 use crate::timestamps::{process_timestamps, rebuild_text, TimestampMode};
 use ndarray::{s, Array2, Array3};
@@ -158,6 +159,13 @@ impl SentencePieceVocab {
 
         let (pieces, scores) = Self::parse_sentencepiece_model(&data)?.into_iter().unzip();
         Ok(Self::from_pieces(pieces, scores))
+    }
+
+    /// Builds a BPE vocabulary from the pieces only, in id order like vocab.txt. In
+    /// SentencePiece BPE a lower id means an earlier merge, so the order is enough.
+    pub(crate) fn from_bpe_pieces(pieces: Vec<String>) -> Self {
+        let scores = (0..pieces.len()).map(|id| -(id as f32)).collect();
+        Self::from_pieces(pieces, scores)
     }
 
     fn from_pieces(pieces: Vec<String>, scores: Vec<f32>) -> Self {
@@ -421,6 +429,9 @@ pub struct Nemotron {
     audio_processed: usize,
     chunk_idx: usize,
     accumulated_tokens: Vec<usize>,
+    /// The hotwords and their alpha, see [`Nemotron::set_hotwords`].
+    hotwords: Option<(Arc<Hotwords>, f32)>,
+    hotword_state: usize,
 }
 
 impl NemotronHandle {
@@ -571,6 +582,8 @@ impl Nemotron {
             audio_processed: 0,
             chunk_idx: 0,
             accumulated_tokens: Vec::new(),
+            hotwords: None,
+            hotword_state: 0,
         }
     }
 
@@ -633,6 +646,21 @@ impl Nemotron {
         self.audio_processed = 0;
         self.chunk_idx = 0;
         self.accumulated_tokens.clear();
+        self.hotword_state = 0;
+    }
+
+    /// Words or phrases the model should prefer, like names. Casing doesn't matter. `alpha`
+    /// sets how strong the boost is, and an empty list turns it off. Applies from the next
+    /// chunk.
+    ///
+    /// A good start is `alpha` 1.5 for up to about 100 phrases and 1.0 for about 1000.
+    /// Above 2, normal words start to get replaced by phrases.
+    ///
+    /// The boost only changes which token is written. It doesn't change when the model
+    /// writes one.
+    pub fn set_hotwords(&mut self, phrases: &[&str], alpha: f32) {
+        self.hotwords = Hotwords::from_phrases(phrases, &self.vocab).map(|h| (Arc::new(h), alpha));
+        self.hotword_state = 0;
     }
 
     /// Get the full accumulated transcript. Language tag tokens (e.g. `<en-US>`)
@@ -969,11 +997,16 @@ impl Nemotron {
                     &self.state_2,
                 )?;
 
-                let (max_idx, max_val) =
+                let (mut max_idx, max_val) =
                     crate::tensor_utils::argmax_f32(logits.iter().copied());
 
                 if max_idx == self.blank_id {
                     break;
+                }
+                if let Some((hotwords, alpha)) = &self.hotwords {
+                    let non_blank: Vec<f32> = logits.iter().take(self.blank_id).copied().collect();
+                    (max_idx, self.hotword_state) =
+                        hotwords.pick(self.hotword_state, *alpha, &non_blank);
                 }
 
                 let logits_slice = logits

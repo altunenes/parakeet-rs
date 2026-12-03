@@ -9,6 +9,10 @@ pub struct ParakeetTDTDecoder {
 }
 
 impl ParakeetTDTDecoder {
+    pub(crate) fn vocab(&self) -> &Vocabulary {
+        &self.vocab
+    }
+
     /// Load decoder from vocab file
     pub fn from_vocab(vocab: Vocabulary) -> Self {
         Self { vocab }
