@@ -2,6 +2,7 @@
 use crate::burn_backend::tdt::{TdtDecoderJoint, TdtEncoder};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
+use crate::hotwords::Hotwords;
 #[cfg(feature = "ort")]
 use ndarray::Array1;
 use ndarray::{Array2, Array3};
@@ -27,6 +28,8 @@ pub struct ParakeetTDTModel {
     decoder_joint: DecoderJoint,
     config: TDTModelConfig,
     speaker_targets: Option<(Vec<f32>, Vec<f32>)>,
+    /// The hotwords and their alpha, see [`ParakeetTDT::set_hotwords`](crate::ParakeetTDT).
+    hotwords: Option<(Hotwords, f32)>,
 }
 
 /// The encoder graph, on whichever backend its execution configuration selects.
@@ -138,12 +141,17 @@ impl ParakeetTDTModel {
             decoder_joint,
             config,
             speaker_targets: None,
+            hotwords: None,
         })
     }
 
     /// Multitalker TDT only: (speaker, everyone else) activity, one value per 80 ms.
     pub fn set_speaker_targets(&mut self, targets: Option<(Vec<f32>, Vec<f32>)>) {
         self.speaker_targets = targets;
+    }
+
+    pub fn set_hotwords(&mut self, hotwords: Option<(Hotwords, f32)>) {
+        self.hotwords = hotwords;
     }
 
     /// Multitalker TDT: whether no targets runs the plain base model.
@@ -297,6 +305,7 @@ impl ParakeetTDTModel {
         last_token: i32,
         state_h: &mut Array3<f32>,
         state_c: &mut Array3<f32>,
+        hotword_state: &mut usize,
     ) -> Result<(usize, usize)> {
         let vocab_size = self.config.vocab_size;
         let blank_id = vocab_size - 1;
@@ -320,6 +329,13 @@ impl ParakeetTDTModel {
                     .try_extract_tensor::<f32>()
                     .map_err(|e| Error::Model(format!("Failed to extract logits: {e}")))?;
                 let (token_id, duration_step) = pick(logits_data, vocab_size);
+                let token_id = boost(
+                    self.hotwords.as_ref(),
+                    logits_data,
+                    token_id,
+                    blank_id,
+                    hotword_state,
+                );
 
                 if token_id != blank_id {
                     // Update states when we emit a token
@@ -350,6 +366,13 @@ impl ParakeetTDTModel {
             DecoderJoint::Burn(decoder) => {
                 let step = decoder.step(frame.view(), last_token, state_h, state_c)?;
                 let (token_id, duration_step) = pick(&step.logits, vocab_size);
+                let token_id = boost(
+                    self.hotwords.as_ref(),
+                    &step.logits,
+                    token_id,
+                    blank_id,
+                    hotword_state,
+                );
                 if token_id != blank_id {
                     *state_h = step.state_h;
                     *state_c = step.state_c;
@@ -382,6 +405,7 @@ impl ParakeetTDTModel {
         let mut t = 0;
         let mut emitted_tokens = 0;
         let mut last_emitted_token = blank_id as i32;
+        let mut hotword_state = 0;
 
         // Frame-by-frame RNN-T/TDT greedy decoding
         while t < time_steps {
@@ -398,6 +422,7 @@ impl ParakeetTDTModel {
                 last_emitted_token,
                 &mut state_h,
                 &mut state_c,
+                &mut hotword_state,
             )?;
 
             // Check if blank token
@@ -437,6 +462,26 @@ fn pick(logits: &[f32], vocab_size: usize) -> (usize, usize) {
     let token_id = argmax(vocab_logits).unwrap_or(vocab_size - 1);
     let duration_step = argmax(duration_logits).unwrap_or(0);
     (token_id, duration_step)
+}
+
+/// With hotwords set and `token` not blank, picks the token again with the bonus added.
+/// Blank stays blank, as in NeMo.
+fn boost(
+    hotwords: Option<&(Hotwords, f32)>,
+    logits: &[f32],
+    token: usize,
+    blank: usize,
+    state: &mut usize,
+) -> usize {
+    match hotwords {
+        Some((hotwords, alpha)) if token != blank => {
+            let non_blank = &logits[..blank.min(logits.len())];
+            let (token, next) = hotwords.pick(*state, *alpha, non_blank);
+            *state = next;
+            token
+        }
+        _ => token,
+    }
 }
 
 #[cfg(test)]

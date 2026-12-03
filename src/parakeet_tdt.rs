@@ -4,7 +4,9 @@ use crate::decoder::TranscriptionResult;
 use crate::decoder_tdt::ParakeetTDTDecoder;
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
+use crate::hotwords::Hotwords;
 use crate::model_tdt::ParakeetTDTModel;
+use crate::nemotron::SentencePieceVocab;
 use crate::timestamps::{process_timestamps, rebuild_text, TimestampMode};
 use crate::transcriber::Transcriber;
 use crate::vocab::Vocabulary;
@@ -129,6 +131,22 @@ impl ParakeetTDT {
 
     pub fn preprocessor_config(&self) -> &PreprocessorConfig {
         &self.preprocessor_config
+    }
+
+    /// Words or phrases the model should prefer, like names. Casing doesn't matter. `alpha`
+    /// sets how strong the boost is, and an empty list turns it off.
+    ///
+    /// A good start is `alpha` 1.5 for up to about 100 phrases and 1.0 for about 1000.
+    /// Above 2, normal words start to get replaced by phrases.
+    ///
+    /// The boost only changes which token is written. It doesn't change when the model
+    /// writes one.
+    pub fn set_hotwords(&mut self, phrases: &[&str], alpha: f32) {
+        let vocab = self.decoder.vocab();
+        let blank = vocab._blank_id.min(vocab.size());
+        let vocab = SentencePieceVocab::from_bpe_pieces(vocab.id_to_token[..blank].to_vec());
+        let hotwords = Hotwords::from_phrases(phrases, &vocab);
+        self.model.set_hotwords(hotwords.map(|h| (h, alpha)));
     }
 
     /// Multitalker TDT only: (speaker, everyone else) activity per 80 ms for the next
