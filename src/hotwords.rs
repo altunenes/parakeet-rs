@@ -8,7 +8,7 @@
 //! how a word is cased or split into tokens.
 
 use crate::nemotron::SentencePieceVocab;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Bonus for the first token of a phrase.
 const CONTEXT_SCORE: f64 = 1.0;
@@ -91,16 +91,30 @@ impl Hotwords {
     /// Builds the graph from phrases as the user typed them, for a model whose tokenizer is
     /// `vocab`. Casing doesn't matter. Returns `None` if no phrase has any tokens.
     pub(crate) fn from_phrases(phrases: &[&str], vocab: &SentencePieceVocab) -> Option<Self> {
+        let pieces: Vec<&str> = (0..vocab.size()).filter_map(|id| vocab.piece(id)).collect();
+        let known: HashSet<char> = pieces
+            .iter()
+            .filter(|p| !(p.starts_with('<') && p.ends_with('>')))
+            .flat_map(|p| p.chars())
+            .collect();
         let mut ids: Vec<Vec<usize>> = Vec::new();
         for phrase in phrases {
             // Lowercase first, then NFKC like the tokenizer does. Same order as NeMo.
             let mut text = tokenizers::NormalizedString::from(phrase.trim().to_lowercase());
-            let tokens = vocab.encode(text.nfkc().get());
+            // A character the model can't write would become <unk>, and boosting would then
+            // push the model to write <unk>. Such characters count as spaces, so "TF-IDF"
+            // becomes "tf idf" for a model without "-".
+            let text: String = text
+                .nfkc()
+                .get()
+                .chars()
+                .map(|c| if known.contains(&c) { c } else { ' ' })
+                .collect();
+            let tokens = vocab.encode(&text);
             if !ids.contains(&tokens) {
                 ids.push(tokens);
             }
         }
-        let pieces: Vec<&str> = (0..vocab.size()).filter_map(|id| vocab.piece(id)).collect();
         Self::case_insensitive(&ids, &Spelling::new(&pieces))
     }
 
@@ -539,5 +553,17 @@ mod tests {
         let combining = Hotwords::from_phrases(&["E\u{301}"], &vocab).unwrap();
         assert!(composed.step(0, 4).0 > 0.0);
         assert_eq!(composed.step(0, 4), combining.step(0, 4));
+    }
+
+    #[test]
+    fn unknown_characters_count_as_spaces() {
+        let pieces = ["<unk>", "\u{2581}", "t", "f", "\u{2581}tf"];
+        let vocab = SentencePieceVocab::from_bpe_pieces(pieces.map(String::from).to_vec());
+        let dashed = Hotwords::from_phrases(&["TF-TF"], &vocab).unwrap();
+        let spaced = Hotwords::from_phrases(&["tf tf"], &vocab).unwrap();
+        assert_eq!(dashed.step(0, 0).0, 0.0);
+        let (b1, s) = dashed.step(0, 4);
+        assert!(b1 > 0.0);
+        assert_eq!(dashed.step(s, 4), spaced.step(spaced.step(0, 4).1, 4));
     }
 }

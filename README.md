@@ -240,6 +240,13 @@ model_dir=$(python3 scripts/download_orukeet.py --offline)
 It runs on the TDT code, audio stays local. The ~672 MB weights are [CC BY-SA 4.0](https://huggingface.co/oruk/orukeet/blob/eac739d754bb171287930e6e63386f5b88f8179e/onnx/combined-v0.1.0-int8/LICENSE-WEIGHTS) (see the downloaded `LICENSE-WEIGHTS`); `NOTICE.md` keeps the NVIDIA attribution. The model card's accuracy numbers are from NeMo, not from this runtime.
 </details>
 
+### Hotwords
+
+Favor names or terms ([TurboBias](https://arxiv.org/abs/2608.21343)), on every model except CTC and Cohere:
+```rust
+model.set_hotwords(&["Javert", "TF-IDF"], 1.0); // alpha, see the docs for good values
+```
+
 ## GPU and backends
 
 GPU with ONNX Runtime (falls back to CPU if it fails):
