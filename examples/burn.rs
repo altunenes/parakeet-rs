@@ -227,10 +227,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Box::new(move || {
                 // the text and its word times; long audio is split by the model
                 let language = Some(language.as_str()).filter(|&l| l != "auto");
-                let result = asr.transcribe_with_timestamps(
+                let result = asr.transcribe(
                     &audio,
                     language,
                     parakeet_rs::TranscriptMode::Verbatim,
+                    Some(parakeet_rs::TimestampMode::Words),
                 )?;
                 let mut lines = vec![result.text];
                 for word in result.tokens {

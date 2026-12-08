@@ -20,7 +20,7 @@ Fast speech recognition and diarization with NVIDIA's Parakeet models, on ONNX R
 | [Multitalker](https://huggingface.co/nvidia/multitalker-parakeet-streaming-0.6b-v1) | Streaming, per speaker | eng | [multitalker-parakeet-streaming-0.6b-v1](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-parakeet-streaming-0.6b-v1) | `multitalker` |
 | **Multitalker TDT** | Offline, per speaker, overlaps ([how](https://altunenes.github.io/posts/multitalker/)) | 25 | [multitalker-tdt-0.6b-v3](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-tdt-0.6b-v3) | `multitalker_tdt` |
 | **Multitalker TDT** (Ultra) | Same, on [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) ([how](https://altunenes.github.io/posts/multitalker/)) | 25 | [multitalker-parakeet-ultra](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-parakeet-ultra) | `multitalker_tdt` |
-| [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (2B and [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)) | Offline, long form, word times | 14 | [cohere-transcribe-2.0](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0), [nano](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0-nano) | `cohere` |
+| [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (2B and [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)) | Offline, long form, word and sentence times | 14 | [cohere-transcribe-2.0](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0), [nano](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0-nano) | `cohere` |
 | [Nemotron-3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) | Who speaks when, up to 8 | any | [nemotron-3-diarization](https://huggingface.co/altunenes/parakeet-rs/tree/main/nemotron-3-diarization) | `diarization` |
 
 Download a folder and pass it to `from_pretrained`:
@@ -180,16 +180,17 @@ Yes, "parakeets🦜" talk about more than just NVIDIA :-P
 parakeet-rs = { version = "0.4", features = ["cohere"] }
 ```
 ```rust
-use parakeet_rs::{CohereASR, TranscriptMode};
+use parakeet_rs::{CohereASR, TimestampMode, TranscriptMode};
 
 let mut model = CohereASR::from_pretrained("./cohere-transcribe-2.0-nano", Some(config.clone()))?;
 
 // 16kHz mono, long audio is fine; None detects the language
-let text = model.transcribe(&audio, Some("en"), TranscriptMode::Verbatim)?;
+let result = model.transcribe(&audio, Some("en"), TranscriptMode::Verbatim, None)?;
 
-// word timestamps, from the model's alignment head
-let result = model.transcribe_with_timestamps(&audio, Some("en"), TranscriptMode::Verbatim)?;
+// word times from the model's alignment head; Sentences groups them by the text's punctuation
+let result = model.transcribe(&audio, None, TranscriptMode::Clean, Some(TimestampMode::Sentences))?;
 ```
+`Verbatim` keeps fillers and repeats, `Clean` drops them. Also implements `Transcriber` (auto language, verbatim).
 Files: `encoder_model.onnx`, `decoder_model_merged.onnx`, `alignment_head.onnx` (each + `.onnx_data`),
 `tokenizer.json`, `alignment_tokenizer.json`, and int8 `*_quantized.onnx` (burn reads the fp32 files).
 </details>

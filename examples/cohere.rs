@@ -1,5 +1,5 @@
 /*
-Cohere Transcribe 2.0 ASR: offline multilingual transcription, with word times.
+Cohere Transcribe 2.0 ASR: offline multilingual transcription, with word or sentence times.
 
 Encoder-decoder models supporting 14 languages: Cohere Transcribe 2.0 (2B) and 2.0 Nano (450M).
 
@@ -9,12 +9,13 @@ scripts/export_cohere_transcribe2.py.
 
 Usage:
   cargo run --release --example cohere --features cohere -- \
-    <model_dir> <audio.wav> [lang|auto] [verbatim|clean] [timestamps]
+    <model_dir> <audio.wav> [lang|auto] [verbatim|clean] [words|sentences]
 
 Examples:
   cargo run --release --example cohere --features cohere -- ./cohere audio.wav
   cargo run --release --example cohere --features cohere -- ./cohere audio.wav auto clean
-  cargo run --release --example cohere --features cohere -- ./cohere audio.wav en verbatim timestamps
+  cargo run --release --example cohere --features cohere -- ./cohere audio.wav en verbatim words
+  cargo run --release --example cohere --features cohere -- ./cohere audio.wav auto clean sentences
 
 Languages: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh
 
@@ -23,14 +24,14 @@ Long audio is split into chunks of at most 35 s at quiet points, as transformers
 
 #[cfg(feature = "cohere")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use parakeet_rs::{CohereASR, ExecutionConfig, TranscriptMode};
+    use parakeet_rs::{CohereASR, ExecutionConfig, TimestampMode, TranscriptMode};
     use std::env;
     use std::time::Instant;
 
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "Usage: {0} <model_dir> <audio.wav> [lang|auto] [verbatim|clean] [timestamps]",
+            "Usage: {0} <model_dir> <audio.wav> [lang|auto] [verbatim|clean] [words|sentences]",
             args[0]
         );
         std::process::exit(1);
@@ -74,31 +75,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Loaded in {:.2}s", load_start.elapsed().as_secs_f32());
 
     let start = Instant::now();
-    let mut words = Vec::new();
     let language = Some(language).filter(|&l| l != "auto");
     let mode = match args.get(4).map(String::as_str) {
         Some("clean") => TranscriptMode::Clean,
         _ => TranscriptMode::Verbatim,
     };
-    let text = if args.get(5).map(String::as_str) == Some("timestamps") {
-        let result = model.transcribe_with_timestamps(&audio, language, mode)?;
-        words = result.tokens;
-        result.text
-    } else {
-        model.transcribe(&audio, language, mode)?
+    let timestamps = match args.get(5).map(String::as_str) {
+        Some("words") => Some(TimestampMode::Words),
+        Some("sentences") => Some(TimestampMode::Sentences),
+        _ => None,
     };
+    let result = model.transcribe(&audio, language, mode, timestamps)?;
     let elapsed = start.elapsed().as_secs_f32();
 
-    println!("\n{}", text);
+    println!("\n{}", result.text);
     println!(
         "\nTranscribed in {:.2}s (RTF {:.2}x)",
         elapsed,
         duration_secs / elapsed
     );
-    if !words.is_empty() {
-        println!("\nWords:");
-        for word in &words {
-            println!("[{:6.2} - {:6.2}] {}", word.start, word.end, word.text);
+    if !result.tokens.is_empty() {
+        println!();
+        for t in &result.tokens {
+            println!("[{:6.2} - {:6.2}] {}", t.start, t.end, t.text);
         }
     }
 

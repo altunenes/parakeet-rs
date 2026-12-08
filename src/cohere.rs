@@ -4,13 +4,15 @@
 //! Reads the export of `scripts/export_cohere_transcribe2.py`: encoder on log-mel features,
 //! merged decoder with `past_key_values.N.{decoder,encoder}.{key,value}` caches.
 
-use crate::audio::{extract_features_with_cache, FeatureCache};
+use crate::audio::{extract_features_with_cache, to_mono, FeatureCache};
 use crate::cohere_align::Aligner;
 use crate::config::PreprocessorConfig;
 use crate::decoder::{TimedToken, TranscriptionResult};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 use crate::model_cohere::{CohereEncoderOutput, CohereModel, N_MELS};
+use crate::timestamps::{sentences_from_text, TimestampMode};
+use crate::transcriber::Transcriber;
 use ndarray::{Array2, Array3, Axis};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -232,6 +234,16 @@ impl CohereASR {
     /// Transcribe 16 kHz mono f32 samples, any length.
     ///
     /// `language` is an ISO 639-1 code (`"en"`, `"ja"`, ...), or `None` to detect it.
+    /// `timestamps`:
+    /// - `None`: text only, `tokens` is empty.
+    /// - `Tokens` or `Words`: start and end of each word in seconds, as transformers'
+    ///   `align_word_timestamps` (ja/zh: per token). Cohere has no finer unit than words.
+    ///   Punctuation-only words get no time and are left out.
+    /// - `Sentences`: those word times grouped into the sentences of the text. Our own, Cohere
+    ///   only gives words.
+    ///
+    /// Times need `alignment_head.onnx` and `alignment_tokenizer.json`: a CTC head times words
+    /// to 80 ms, a boundary head refines them to 10 ms.
     ///
     /// Audio over 30 s is split as in transformers: chunks of up to 35 s, cut at quiet points.
     /// Chunk texts are joined without spaces for ja/zh (or, with `None`, text that's mostly
@@ -241,31 +253,12 @@ impl CohereASR {
         audio: &[f32],
         language: Option<&str>,
         mode: TranscriptMode,
-    ) -> Result<String> {
-        let prompt = self.prompt(language, mode)?;
-        if audio.is_empty() {
-            return Ok(String::new());
-        }
-        let texts = self.transcribe_chunks(audio, &prompt)?;
-        Ok(join_chunks(&texts, no_space(language, &texts.concat())))
-    }
-
-    /// Like [`Self::transcribe`], plus the start and end of each word in seconds (`tokens`),
-    /// same as transformers' `align_word_timestamps`. Needs `alignment_head.onnx` and
-    /// `alignment_tokenizer.json`.
-    ///
-    /// A CTC head times words to 80 ms, a boundary head refines them to 10 ms. ja/zh are timed
-    /// per token. Punctuation-only words get no time and are left out.
-    pub fn transcribe_with_timestamps(
-        &mut self,
-        audio: &[f32],
-        language: Option<&str>,
-        mode: TranscriptMode,
+        timestamps: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
         let prompt = self.prompt(language, mode)?;
-        if self.aligner.is_none() || !self.model.has_alignment_head() {
+        if timestamps.is_some() && (self.aligner.is_none() || !self.model.has_alignment_head()) {
             return Err(Error::Config(
-                "word timestamps need alignment_head.onnx and alignment_tokenizer.json, from \
+                "timestamps need alignment_head.onnx and alignment_tokenizer.json, from \
                  scripts/export_cohere_transcribe2.py"
                     .into(),
             ));
@@ -282,13 +275,12 @@ impl CohereASR {
         let mut offset = 0.0f64;
         for range in chunk_ranges(audio) {
             let features = self.features(&audio[range])?;
-            let encoder_out = self.model.run_encoder(&features, true)?;
+            let encoder_out = self.model.run_encoder(&features, timestamps.is_some())?;
             let tokens = self.decode_greedy(&prompt, &encoder_out)?;
             let text = self.decode_text(&tokens)?;
             let frames = features.shape()[1];
-            if let Some(states) = &encoder_out.alignment {
+            if let (Some(states), Some(aligner)) = (&encoder_out.alignment, &self.aligner) {
                 let logits = self.model.run_alignment_head(states, &features)?;
-                let aligner = self.aligner.as_ref().expect("checked above");
                 let timed = aligner.time_words(
                     &self.tokenizer,
                     &text,
@@ -309,8 +301,12 @@ impl CohereASR {
             offset += frames as f64 * FRAME_SECS;
             texts.push(text);
         }
+        let text = join_chunks(&texts, no_space(language, &texts.concat()));
+        if timestamps == Some(TimestampMode::Sentences) {
+            words = sentences_from_text(&text, &words);
+        }
         Ok(TranscriptionResult {
-            text: join_chunks(&texts, no_space(language, &texts.concat())),
+            text,
             tokens: words,
         })
     }
@@ -344,24 +340,6 @@ impl CohereASR {
                 self.supported_languages()
             ))
         })
-    }
-
-    /// The text of each chunk of `audio`, decoded after `prompt`.
-    fn transcribe_chunks(&mut self, audio: &[f32], prompt: &[i64]) -> Result<Vec<String>> {
-        chunk_ranges(audio)
-            .into_iter()
-            .map(|range| {
-                let tokens = self.transcribe_tokens(&audio[range], prompt)?;
-                self.decode_text(&tokens)
-            })
-            .collect()
-    }
-
-    /// The greedy token ids of one chunk, the prompt and end token excluded.
-    fn transcribe_tokens(&mut self, audio: &[f32], prompt: &[i64]) -> Result<Vec<i64>> {
-        let features = self.features(audio)?;
-        let encoder_out = self.model.run_encoder(&features, false)?;
-        self.decode_greedy(prompt, &encoder_out)
     }
 
     /// Log-mel features of one chunk, `[1, T, N_MELS]`.
@@ -447,6 +425,26 @@ impl CohereASR {
         let mut langs: Vec<String> = self.lang_tokens.keys().cloned().collect();
         langs.sort();
         langs
+    }
+}
+
+/// Auto language, verbatim. `None` gives text only; see [`CohereASR::transcribe`].
+impl Transcriber for CohereASR {
+    fn transcribe_samples(
+        &mut self,
+        audio: Vec<f32>,
+        sample_rate: u32,
+        channels: u16,
+        mode: Option<TimestampMode>,
+    ) -> Result<TranscriptionResult> {
+        if sample_rate != self.preprocessor.sampling_rate as u32 {
+            return Err(Error::Audio(format!(
+                "Audio sample rate {sample_rate} doesn't match expected {}. Please resample your audio first.",
+                self.preprocessor.sampling_rate
+            )));
+        }
+        let audio = to_mono(audio, channels);
+        self.transcribe(&audio, None, TranscriptMode::Verbatim, mode)
     }
 }
 
