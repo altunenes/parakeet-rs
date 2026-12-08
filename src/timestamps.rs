@@ -117,8 +117,15 @@ pub(crate) fn group_by_words(tokens: &[TimedToken]) -> Vec<TimedToken> {
         // Check if this starts a new word (SentencePiece uses ▁ or space prefix)
         // Also treat PURE punctuation marks (like ".", ",") as separate words
         // But NOT contractions like "'re" or "'s" or hyphenations like "-two" (ex. twenty-two) which should attach to previous word
-        let is_pure_punctuation =
-            !token.text.is_empty() && token.text.chars().all(|c| c.is_ascii_punctuation());
+        // A "." or "," between digits is part of a number like 3.5 or 1,000.
+        let in_number = matches!(token.text.as_str(), "." | ",")
+            && current_word_text.ends_with(|c: char| c.is_ascii_digit())
+            && tokens
+                .get(i + 1)
+                .is_some_and(|next| next.text.starts_with(|c: char| c.is_ascii_digit()));
+        let is_pure_punctuation = !in_number
+            && !token.text.is_empty()
+            && token.text.chars().all(|c| c.is_ascii_punctuation());
 
         // Check if this is a contraction or hyphenation suffix
         // These should NOT start a new word - they attach to the previous word
@@ -176,9 +183,8 @@ fn group_by_sentences(tokens: &[TimedToken]) -> Vec<TimedToken> {
     let mut current_sentence = Vec::new();
 
     for word in words {
-        // Check if word ends with sentence terminator
-        let ends_sentence =
-            word.text.contains('.') || word.text.contains('?') || word.text.contains('!');
+        // A sentence ends at a word ending in . ? or !, not at one with a period inside (3.5)
+        let ends_sentence = word.text.ends_with(['.', '?', '!']);
 
         current_sentence.push(word);
 
@@ -408,6 +414,24 @@ mod tests {
 
         let result = format_sentence(&words);
         assert_eq!(result, "uh uh hello");
+    }
+
+    #[test]
+    fn test_sentences_keep_decimals() {
+        let tokens: Vec<TimedToken> = "▁It|▁costs|▁|3|.|5|▁dollars|.|▁Really|?|▁In|▁|2|0|1|9|."
+            .split('|')
+            .enumerate()
+            .map(|(i, t)| TimedToken {
+                text: t.to_string(),
+                start: i as f32,
+                end: i as f32 + 1.0,
+            })
+            .collect();
+        let sentences: Vec<String> = group_by_sentences(&tokens)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(sentences, ["It costs 3.5 dollars.", "Really?", "In 2019."]);
     }
 
     #[test]
