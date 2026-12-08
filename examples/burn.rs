@@ -16,8 +16,10 @@ They read the same model files as the ONNX Runtime backend:
         (needs --features sortformer)
   diar  nemotron3_diar_v3.onnx (Nemotron-3 Diarization; needs --features sortformer),
         optional 5th argument: latency preset offline (default) | low | very-low | ultra
-  cohere  Cohere Transcribe folder (fp32 encoder_model.onnx + .onnx_data*, decoder_model_merged.onnx
-        + .onnx_data, tokenizer.json; needs --features cohere), 16 kHz mono audio in 30 s chunks
+  cohere  Cohere Transcribe 2.0 folder (fp32 encoder_model.onnx, decoder_model_merged.onnx,
+        alignment_head.onnx, each with .onnx_data, tokenizer.json, alignment_tokenizer.json; needs
+        --features cohere), 16 kHz mono audio: text and word times; optional 5th argument:
+        language (default en, auto)
 
 GPU (wgpu: Metal on macOS, DX12/Vulkan on Windows, Vulkan on Linux), without ONNX Runtime:
   cargo run --release --example burn --no-default-features --features wgpu -- tdt audio.wav ./tdt gpu
@@ -42,7 +44,7 @@ type Run = Box<dyn FnMut() -> Result<Vec<String>, Box<dyn std::error::Error>>>;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: burn <tdt|ctc|unified|eou|nemotron|multitalker|multitalker_tdt|diar|cohere> <audio.wav> <model path> [cpu|gpu|ort] [diar preset | diar model]";
+    let usage = "usage: burn <tdt|ctc|unified|eou|nemotron|multitalker|multitalker_tdt|diar|cohere> <audio.wav> <model path> [cpu|gpu|ort] [diar preset | diar model | cohere language]";
     let (Some(kind), Some(audio_path), Some(model_path)) = (args.get(1), args.get(2), args.get(3))
     else {
         return Err(usage.into());
@@ -221,11 +223,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "cohere")]
         "cohere" => {
             let mut asr = parakeet_rs::CohereASR::from_pretrained(model_path, Some(config))?;
+            let language = args.get(5).cloned().unwrap_or_else(|| "en".into());
             Box::new(move || {
-                let mut lines = Vec::new();
-                for (i, chunk) in audio.chunks(30 * 16000).enumerate() {
-                    let text = asr.transcribe_audio(chunk, "en", true, true)?;
-                    lines.push(format!("[chunk {i}] {text}"));
+                // the text and its word times; long audio is split by the model
+                let language = Some(language.as_str()).filter(|&l| l != "auto");
+                let result = asr.transcribe_with_timestamps(
+                    &audio,
+                    language,
+                    parakeet_rs::TranscriptMode::Verbatim,
+                )?;
+                let mut lines = vec![result.text];
+                for word in result.tokens {
+                    lines.push(format!(
+                        "[{:.2} - {:.2}] {}",
+                        word.start, word.end, word.text
+                    ));
                 }
                 Ok(lines)
             })

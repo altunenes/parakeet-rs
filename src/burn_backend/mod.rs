@@ -7,7 +7,7 @@
 //! with scripts/check_burn_parity.sh.
 
 #[cfg(feature = "cohere")]
-pub(crate) mod cohere;
+pub(crate) mod cohere2;
 pub(crate) mod ctc;
 pub(crate) mod eou;
 #[cfg(feature = "multitalker")]
@@ -35,12 +35,22 @@ macro_rules! generated {
 #[allow(clippy::all, unused, non_snake_case)]
 mod generated {
     generated!(
-        #[cfg(feature = "cohere")] cohere_encoder,
-        #[cfg(feature = "cohere")] cohere_encoder_weights,
-        #[cfg(feature = "cohere")] cohere_decoder_first,
-        #[cfg(feature = "cohere")] cohere_decoder_first_weights,
-        #[cfg(feature = "cohere")] cohere_decoder_next,
-        #[cfg(feature = "cohere")] cohere_decoder_next_weights,
+        #[cfg(feature = "cohere")] cohere2_nano_encoder,
+        #[cfg(feature = "cohere")] cohere2_nano_encoder_weights,
+        #[cfg(feature = "cohere")] cohere2_nano_alignment_head,
+        #[cfg(feature = "cohere")] cohere2_nano_alignment_head_weights,
+        #[cfg(feature = "cohere")] cohere2_nano_decoder_first,
+        #[cfg(feature = "cohere")] cohere2_nano_decoder_first_weights,
+        #[cfg(feature = "cohere")] cohere2_nano_decoder_next,
+        #[cfg(feature = "cohere")] cohere2_nano_decoder_next_weights,
+        #[cfg(feature = "cohere")] cohere2_encoder,
+        #[cfg(feature = "cohere")] cohere2_encoder_weights,
+        #[cfg(feature = "cohere")] cohere2_alignment_head,
+        #[cfg(feature = "cohere")] cohere2_alignment_head_weights,
+        #[cfg(feature = "cohere")] cohere2_decoder_first,
+        #[cfg(feature = "cohere")] cohere2_decoder_first_weights,
+        #[cfg(feature = "cohere")] cohere2_decoder_next,
+        #[cfg(feature = "cohere")] cohere2_decoder_next_weights,
         ctc, ctc_weights,
         eou_encoder, eou_encoder_weights, eou_decoder_joint, eou_decoder_joint_weights,
         nemotron_encoder, nemotron_encoder_weights,
@@ -116,6 +126,24 @@ pub(crate) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T> {
             "burn backend failed while {what}: {}",
             panic_message(&*panic)
         ))
+    })
+}
+
+/// Stack size for [`big_stack`].
+const BIG_STACK: usize = 256 << 20;
+
+/// Runs `f` on a thread with a big stack; panics carry over to [`guard`]. Generated models build
+/// their structs on the stack, and Cohere's 2B encoder overflows Windows' 1 MB main stack, so
+/// box the model inside `f`.
+pub(crate) fn big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .stack_size(BIG_STACK)
+            .spawn_scoped(scope, f)
+            .expect("spawning a thread");
+        thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 

@@ -80,6 +80,8 @@ pub mod multitalker;
 mod model_cohere;
 #[cfg(feature = "cohere")]
 pub mod cohere;
+#[cfg(feature = "cohere")]
+mod cohere_align;
 mod tensor_utils;
 mod timestamps;
 mod transcriber;
@@ -117,4 +119,4 @@ pub use multitalker_tdt::{MultitalkerTDT, MultitalkerTDTConfig, SpeakerUtterance
 pub use multitalker::{LatencyMode, MultitalkerASR, MultitalkerConfig, SpeakerTranscript, WordTimestamp};
 
 #[cfg(feature = "cohere")]
-pub use cohere::CohereASR;
+pub use cohere::{CohereASR, TranscriptMode};

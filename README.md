@@ -20,7 +20,7 @@ Fast speech recognition and diarization with NVIDIA's Parakeet models, on ONNX R
 | [Multitalker](https://huggingface.co/nvidia/multitalker-parakeet-streaming-0.6b-v1) | Streaming, per speaker | eng | [multitalker-parakeet-streaming-0.6b-v1](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-parakeet-streaming-0.6b-v1) | `multitalker` |
 | **Multitalker TDT** | Offline, per speaker, overlaps ([how](https://altunenes.github.io/posts/multitalker/)) | 25 | [multitalker-tdt-0.6b-v3](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-tdt-0.6b-v3) | `multitalker_tdt` |
 | **Multitalker TDT** (Ultra) | Same, on [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) ([how](https://altunenes.github.io/posts/multitalker/)) | 25 | [multitalker-parakeet-ultra](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-parakeet-ultra) | `multitalker_tdt` |
-| [Cohere Transcribe](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026) | Offline, long form | 14 | [onnx-community](https://huggingface.co/onnx-community/cohere-transcribe-03-2026-ONNX) | `cohere` |
+| [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (2B and [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)) | Offline, long form, word times | 14 | [cohere-transcribe-2.0](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0), [nano](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0-nano) | `cohere` |
 | [Nemotron-3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) | Who speaks when, up to 8 | any | [nemotron-3-diarization](https://huggingface.co/altunenes/parakeet-rs/tree/main/nemotron-3-diarization) | `diarization` |
 
 Download a folder and pass it to `from_pretrained`:
@@ -28,7 +28,7 @@ Download a folder and pass it to `from_pretrained`:
 hf download altunenes/parakeet-rs --include "parakeet-tdt-0.6b-v3/*" --local-dir .
 ```
 Multitalker and Multitalker TDT also need the diarization model. Some folders have int8 too.
-Or export them yourself from NeMo with `scripts/export_*.py` (ONNX opset 23); Cohere comes from Optimum.
+Or export them yourself from NeMo with `scripts/export_*.py` (ONNX opset 23); Cohere with `scripts/export_cohere_transcribe2.py`.
 
 ## Usage
 
@@ -180,16 +180,18 @@ Yes, "parakeets🦜" talk about more than just NVIDIA :-P
 parakeet-rs = { version = "0.4", features = ["cohere"] }
 ```
 ```rust
-use parakeet_rs::CohereASR;
+use parakeet_rs::{CohereASR, TranscriptMode};
 
-let mut model = CohereASR::from_pretrained("./cohere", Some(config.clone()))?;
+let mut model = CohereASR::from_pretrained("./cohere-transcribe-2.0-nano", Some(config.clone()))?;
 
-// 16kHz mono, long audio is fine
-let text = model.transcribe_audio(&audio, "en", true, false)?; // lang, pnc, itn
-println!("{}", text);
+// 16kHz mono, long audio is fine; None detects the language
+let text = model.transcribe(&audio, Some("en"), TranscriptMode::Verbatim)?;
+
+// word timestamps, from the model's alignment head
+let result = model.transcribe_with_timestamps(&audio, Some("en"), TranscriptMode::Verbatim)?;
 ```
-Files: `encoder_model.onnx` (+ `.onnx_data*`), `decoder_model_merged.onnx` (+ `.onnx_data`),
-`tokenizer.json` (FP32, FP16, INT8, INT4 variants available).
+Files: `encoder_model.onnx`, `decoder_model_merged.onnx`, `alignment_head.onnx` (each + `.onnx_data`),
+`tokenizer.json`, `alignment_tokenizer.json`, and int8 `*_quantized.onnx` (burn reads the fp32 files).
 </details>
 
 <details>
@@ -272,7 +274,7 @@ If your app also uses `ort` directly, use the same environment for both: ONNX Ru
 
 ### Pure Rust backend (burn)
 
-Every model also runs on [burn](https://burn.dev), without ONNX Runtime, on CPU or GPU. Same fp32 model files, same transcripts. Cohere's fp32 export is about 8.4 GB, all in memory. Details: [v0.4.0 release notes](https://github.com/altunenes/parakeet-rs/releases/tag/v0.4.0)
+Every model also runs on [burn](https://burn.dev), without ONNX Runtime, on CPU or GPU. Same fp32 model files, same transcripts. Cohere 2.0's fp32 export is about 8.6 GB (Nano 1.8 GB), all in memory. Details: [v0.4.0 release notes](https://github.com/altunenes/parakeet-rs/releases/tag/v0.4.0)
 ```toml
 parakeet-rs = { version = "0.4", default-features = false, features = ["metal"] }  # "wgpu" for other GPUs, "burn" for CPU only
 ```

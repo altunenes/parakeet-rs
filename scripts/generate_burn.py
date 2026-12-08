@@ -630,30 +630,6 @@ def multitalker_tdt_patches(model):
     return default_patches(prune(model))
 
 
-def inline_if(model, branch):
-    """Replace every top-level If with the nodes of one branch ("then_branch" or "else_branch").
-
-    Cohere's merged decoder switches on "is this the first step" (empty encoder cache). parakeet-rs
-    runs the two cases as two graphs, so each is a plain graph without If, and the first one
-    needs no empty past tensors (burn cannot handle zero-length tensors).
-    """
-    graph = model.graph
-    nodes = []
-    for node in graph.node:
-        if node.op_type != "If":
-            nodes.append(node)
-            continue
-        (body,) = [a.g for a in node.attribute if a.name == branch]
-        graph.initializer.extend(body.initializer)
-        nodes.extend(body.node)
-        for inner, outer in zip(body.output, node.output):
-            if inner.name != outer:
-                nodes.append(onnx.helper.make_node("Identity", [inner.name], [outer], name=f"{node.name}/{outer}"))
-    del graph.node[:]
-    graph.node.extend(nodes)
-    return model
-
-
 def prune(model, drop_outputs=()):
     """Drop the given graph outputs, then every node, input and initializer they no longer need."""
     graph = model.graph
@@ -675,112 +651,12 @@ def prune(model, drop_outputs=()):
     return model
 
 
-def ms_attention_to_onnx(model, causal_without_past=False):
-    """com.microsoft MultiHeadAttention / GroupQueryAttention -> the standard Attention (opset 23).
-
-    burn-onnx has no com.microsoft ops. In the Cohere export they are plain attention:
-    - MultiHeadAttention: Q, K, V and an optional additive attention_bias, nothing else. Q, K, V
-      are [B, S, heads * dim], or K and V already [B, heads, L, dim] (decoder cross-attention).
-    - GroupQueryAttention: as many KV heads as query heads, no rotary, no softcap, no local
-      window, so it is self-attention over past + new keys, with an additive bias and the causal
-      mask. The causal mask only matters when several new tokens attend to each other: true for
-      the first step (no past), where it is the plain square mask (is_causal); a later step must
-      feed one token (checked in Rust), which may attend to everything.
-    """
-    graph = model.graph
-    produced = {o: n for n in graph.node for o in n.output}
-    inputs = {i.name: i for i in graph.input}
-
-    def rank(name):
-        if name in inputs:
-            return len(inputs[name].type.tensor_type.shape.dim)
-        node = produced[name]
-        if node.op_type == "Identity":
-            return rank(node.input[0])
-        if node.op_type == "Transpose":
-            return len(next(a.ints for a in node.attribute if a.name == "perm"))
-        return 3
-
-    out = []
-
-    def add(op, ins, outs, **attrs):
-        out.append(onnx.helper.make_node(op, ins, outs, name=outs[0], **attrs))
-        return outs[0]
-
-    def const(name, values):
-        graph.initializer.append(numpy_helper.from_array(np.array(values, np.int64), name))
-        return name
-
-    def to_4d(x, heads, prefix):
-        r = add("Reshape", [x, const(f"{prefix}/split_shape", [0, 0, heads, -1])], [f"{prefix}/split"])
-        return add("Transpose", [r], [f"{prefix}/bnsh"], perm=[0, 2, 1, 3])
-
-    def to_3d(x, y, prefix):
-        t = add("Transpose", [x], [f"{prefix}/bsnh"], perm=[0, 2, 1, 3])
-        add("Reshape", [t, const(f"{prefix}/merge_shape", [0, 0, -1])], [y])
-
-    for node in graph.node:
-        if node.domain != "com.microsoft":
-            out.append(node)
-            continue
-        attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
-        heads, scale = attrs["num_heads"], attrs["scale"]
-        ins = list(node.input) + [""] * 11
-        p = node.name
-        if node.op_type == "MultiHeadAttention":
-            q, k, v, bias = ins[0], ins[1], ins[2], ins[5]
-            assert not any(ins[3:5]) and not any(ins[6:8]), f"{p}: unsupported MultiHeadAttention inputs"
-            if rank(k) == 4:
-                y4 = add("Attention", [to_4d(q, heads, f"{p}/q"), k, v, bias], [f"{p}/y4"], scale=scale)
-                to_3d(y4, node.output[0], p)
-            else:
-                add("Attention", [q, k, v, bias], [node.output[0]], scale=scale,
-                    q_num_heads=heads, kv_num_heads=heads)
-        elif node.op_type == "GroupQueryAttention":
-            assert attrs["kv_num_heads"] == heads and attrs["do_rotary"] == 0, f"{p}: not plain attention"
-            assert attrs.get("softcap", 0.0) == 0.0 and attrs.get("local_window_size", -1) == -1, f"{p}: windowed or softcapped"
-            assert not ins[7] and not ins[8], f"{p}: rotary inputs"
-            q, k, v, past_k, past_v, bias = ins[0], ins[1], ins[2], ins[3], ins[4], ins[10]
-            y, present_k, present_v = node.output
-            if causal_without_past:
-                k4, v4 = to_4d(k, heads, f"{p}/k"), to_4d(v, heads, f"{p}/v")
-                y4 = add("Attention", [to_4d(q, heads, f"{p}/q"), k4, v4, bias], [f"{p}/y4"], scale=scale, is_causal=1)
-                to_3d(y4, y, p)
-                add("Identity", [k4], [present_k])
-                add("Identity", [v4], [present_v])
-            else:
-                add("Attention", [q, k, v, bias, past_k, past_v], [y, present_k, present_v], scale=scale,
-                    q_num_heads=heads, kv_num_heads=heads)
-        else:
-            raise SystemExit(f"{p}: unsupported com.microsoft op {node.op_type}")
-    del graph.node[:]
-    graph.node.extend(out)
-    opsets = [o for o in model.opset_import if o.domain in ("", "ai.onnx")]
-    del model.opset_import[:]
-    model.opset_import.extend(opsets)
-    return declare_opset_23(model)
-
-
-def declare_opset_23(model):
-    """Declare opset 23 (for Attention) on an opset-21 graph. Between 21 and 23 the other ops
-    used here only gained types; anything else is refused."""
-    from onnx import defs
-    (opset,) = [o for o in model.opset_import if o.domain in ("", "ai.onnx")]
-    assert opset.version == 21, f"expected opset 21, got {opset.version}"
-    for op in {n.op_type for n in model.graph.node} - {"Attention"}:
-        a, b = defs.get_schema(op, 21), defs.get_schema(op, 23)
-        same = sorted(a.attributes) == sorted(b.attributes) and len(a.inputs) == len(b.inputs)
-        assert same, f"{op} changes between opset 21 and 23"
-    opset.version = 23
-    return model
-
-
 def unshare_small_constants(model):
     """Give every use of a small initializer its own copy with a plain name; values unchanged.
 
-    burn-onnx 0.22 turns ONNX names into Rust identifiers, and Cohere's constant names collide
-    there ("/model/constants/INT64/[-1]" and ".../[1]"), so one value silently replaces the
-    other (a Range step or a reshape size -1 became 1).
+    burn-onnx 0.22 turns ONNX names into Rust identifiers, and some names collide there
+    ("/model/constants/INT64/[-1]" and ".../[1]"), so one value silently replaces the other
+    (a Range step or a reshape size -1 became 1).
     """
     graph = model.graph
     small = {t.name: t for t in graph.initializer if np.prod(t.dims, dtype=np.int64) <= MAX_EMBEDDED}
@@ -800,23 +676,124 @@ def unshare_small_constants(model):
     return model
 
 
-def cohere_encoder_patches(model):
-    return unshare_small_constants(prune(default_patches(ms_attention_to_onnx(model))))
+def rotary_to_basic_ops(model):
+    """RotaryEmbedding (opset 23) -> Split, Mul, Sub, Add, Concat, which burn-onnx 0.22 has.
+
+    Cohere Transcribe 2.0's exports use it non-interleaved over the whole head, on 4D input
+    [B, heads, S, D] with cos and sin caches [B, S, D/2] and no position ids:
+    out = concat(x1 * cos - x2 * sin, x2 * cos + x1 * sin) for the halves x1, x2 of x.
+    """
+    graph = model.graph
+    shapes = {v.name: v.type.tensor_type.shape.dim for v in onnx.shape_inference.infer_shapes(model).graph.value_info}
+    out = []
+
+    def const(name, values):
+        graph.initializer.append(numpy_helper.from_array(np.array(values, np.int64), name))
+        return name
+
+    for node in graph.node:
+        if node.op_type != "RotaryEmbedding":
+            out.append(node)
+            continue
+        attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
+        assert attrs.get("interleaved", 0) == 0 and attrs.get("rotary_embedding_dim", 0) == 0, f"{node.name}: partial or interleaved"
+        assert len([i for i in node.input if i]) == 3, f"{node.name}: position ids"
+        x, cos, sin = node.input
+        dims = shapes[x]
+        assert len(dims) == 4 and dims[3].HasField("dim_value"), f"{node.name}: not [B, heads, S, D]"
+        half = dims[3].dim_value // 2
+        p = node.name
+
+        def add(op, ins, name, **attrs):
+            out.append(onnx.helper.make_node(op, ins, [f"{p}/{name}"], name=f"{p}/{name}", **attrs))
+            return f"{p}/{name}"
+
+        out.append(onnx.helper.make_node("Split", [x, const(f"{p}/halves", [half, half])], [f"{p}/x1", f"{p}/x2"], name=f"{p}/split", axis=-1))
+        x1, x2 = f"{p}/x1", f"{p}/x2"
+        c = add("Unsqueeze", [cos, const(f"{p}/heads_axis", [1])], "cos")
+        s = add("Unsqueeze", [sin, const(f"{p}/heads_axis_sin", [1])], "sin")
+        first = add("Sub", [add("Mul", [x1, c], "x1cos"), add("Mul", [x2, s], "x2sin")], "first")
+        second = add("Add", [add("Mul", [x2, c], "x2cos"), add("Mul", [x1, s], "x1sin")], "second")
+        out.append(onnx.helper.make_node("Concat", [first, second], [node.output[0]], name=f"{p}/concat", axis=-1))
+    del graph.node[:]
+    graph.node.extend(out)
+    return model
 
 
-def cohere_first_step_patches(model):
-    """The decoder's first step: the prompt, no past, computing the cross-attention cache."""
-    model = inline_if(model, "then_branch")
-    model = ms_attention_to_onnx(model, causal_without_past=True)
+def cohere2_encoder_patches(model):
+    return unshare_small_constants(prune(default_patches(rotary_to_basic_ops(model))))
+
+
+def cohere2_first_step_patches(model):
+    """The decoder's first step: the prompt with an empty cache (burn cannot handle zero-length
+    tensors). Each cache Concat(past, new) becomes new, the past length a constant 0, and the
+    causal mask (with no past, the plain square one) Attention's is_causal."""
+    graph = model.graph
+    past = {i.name: i for i in graph.input if i.name.startswith("past_key_values.")}
+    renamed = {}
+    nodes = []
+    for node in graph.node:
+        if node.op_type == "Concat" and node.input[0] in past:
+            renamed[node.output[0]] = node.input[1]
+            continue
+        if node.op_type == "Shape" and node.input[0] in past:
+            dims = [d.dim_value for d in past[node.input[0]].type.tensor_type.shape.dim]
+            dims[2] = 0
+            attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
+            dims = dims[attrs.get("start", 0) : attrs.get("end", len(dims))]
+            graph.initializer.append(numpy_helper.from_array(np.array(dims, np.int64), node.output[0]))
+            continue
+        if node.op_type == "Attention" and len(node.input) > 3 and node.input[3]:
+            del node.input[3:]
+            kept = [a for a in node.attribute if a.name != "is_causal"]
+            del node.attribute[:]
+            node.attribute.extend(kept + [onnx.helper.make_attribute("is_causal", 1)])
+        nodes.append(node)
+    for node in nodes:
+        node.input[:] = [renamed.get(i, i) for i in node.input]
+    for output in graph.output:
+        if output.name in renamed:
+            nodes.append(onnx.helper.make_node("Identity", [renamed[output.name]], [output.name], name=f"{output.name}/identity"))
+    del graph.node[:]
+    graph.node.extend(nodes)
+    model = rotary_to_basic_ops(prune(model))
     return unshare_small_constants(default_patches(prune(model)))
 
 
-def cohere_next_step_patches(model):
-    """The decoder's later steps: one token, reusing the cross-attention cache from the first step."""
-    model = inline_if(model, "else_branch")
-    model = ms_attention_to_onnx(model)
-    encoder_cache = [o.name for o in model.graph.output if o.name.endswith((".encoder.key", ".encoder.value"))]
-    return unshare_small_constants(default_patches(prune(model, drop_outputs=encoder_cache)))
+def cohere2_next_step_patches(model):
+    """The decoder's later steps: one token (checked in Rust), which attends to every key, so no
+    mask; the cross-attention cache is the first step's, so Concat(past, new) becomes past and the
+    encoder states and the encoder cache outputs go away."""
+    graph = model.graph
+    renamed = {}
+    nodes = []
+    for node in graph.node:
+        if node.op_type == "Concat" and node.input[0].startswith("past_key_values.") and ".encoder." in node.input[0]:
+            renamed[node.output[0]] = node.input[0]
+            continue
+        if node.op_type == "Attention" and len(node.input) > 3 and node.input[3]:
+            del node.input[3:]
+        nodes.append(node)
+    for node in nodes:
+        node.input[:] = [renamed.get(i, i) for i in node.input]
+    del graph.node[:]
+    graph.node.extend(nodes)
+    encoder_cache = [o.name for o in graph.output if o.name.endswith((".encoder.key", ".encoder.value"))]
+    model = rotary_to_basic_ops(prune(model, drop_outputs=encoder_cache))
+    return unshare_small_constants(default_patches(prune(model)))
+
+
+def cohere2_alignment_head_patches(model):
+    return unshare_small_constants(default_patches(model))
+
+
+def cohere2_graphs(prefix):
+    return [
+        graph("encoder_model.onnx", f"{prefix}_encoder", patch=cohere2_encoder_patches),
+        graph("alignment_head.onnx", f"{prefix}_alignment_head", patch=cohere2_alignment_head_patches),
+        graph("decoder_model_merged.onnx", f"{prefix}_decoder_first", patch=cohere2_first_step_patches),
+        graph("decoder_model_merged.onnx", f"{prefix}_decoder_next", patch=cohere2_next_step_patches),
+    ]
 
 
 def graph(file, name, post=None, patch=None, simplify=True, pin=None):
@@ -877,13 +854,13 @@ MODELS = {
         "altunenes/parakeet-rs nemotron-3-diarization (scripts/export_diar_sortformer.py)",
         [graph("nemotron3_diar_v3.onnx", "sortformer", patch=sortformer_patches, simplify=False)],
     ),
-    "cohere": (
-        "onnx-community/cohere-transcribe-03-2026-ONNX (onnx/, fp32)",
-        [
-            graph("encoder_model.onnx", "cohere_encoder", patch=cohere_encoder_patches),
-            graph("decoder_model_merged.onnx", "cohere_decoder_first", patch=cohere_first_step_patches),
-            graph("decoder_model_merged.onnx", "cohere_decoder_next", patch=cohere_next_step_patches),
-        ],
+    "cohere2_nano": (
+        "CohereLabs/cohere-transcribe-2.0-nano, fp32 (scripts/export_cohere_transcribe2.py)",
+        cohere2_graphs("cohere2_nano"),
+    ),
+    "cohere2": (
+        "CohereLabs/cohere-transcribe-2.0, fp32 (scripts/export_cohere_transcribe2.py)",
+        cohere2_graphs("cohere2"),
     ),
 }
 

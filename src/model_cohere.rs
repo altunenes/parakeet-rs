@@ -1,29 +1,56 @@
 #[cfg(feature = "burn")]
-use crate::burn_backend::cohere::{CohereDecoder, CohereEncoder};
+use crate::burn_backend::cohere2::{Cohere2AlignmentHead, Cohere2Decoder, Cohere2Encoder};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
+#[cfg(feature = "ort")]
+use crate::tensor_utils::{extract_3d_f32, extract_4d_f32};
+#[cfg(feature = "ort")]
+use ndarray::Axis;
 use ndarray::{Array1, Array2, Array3, Array4};
 #[cfg(feature = "ort")]
 use ort::session::Session;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Cohere Transcribe architecture constants.
-/// Verified against `CohereLabs/cohere-transcribe-03-2026` config and the
-/// onnx-community ONNX export I/O signatures.
-pub(crate) const NUM_DECODER_LAYERS: usize = 8;
-pub(crate) const NUM_KV_HEADS: usize = 8;
-pub(crate) const HEAD_DIM: usize = 128;
 pub(crate) const N_MELS: usize = 128;
+
+/// Sizes of the decoder caches, read from the merged decoder's inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CacheLayout {
+    pub(crate) layers: usize,
+    /// Key/value heads of self-attention (`past_key_values.N.decoder.*`).
+    pub(crate) self_heads: usize,
+    /// Heads of cross-attention (`past_key_values.N.encoder.*`); more than self-attention's
+    /// KV heads (GQA).
+    pub(crate) cross_heads: usize,
+    pub(crate) head_dim: usize,
+}
 
 /// Encoder hidden states.
 /// Shape: `[batch=1, T_enc, HIDDEN_SIZE]`
 pub(crate) struct CohereEncoderOutput {
     pub(crate) hidden_states: Array3<f32>,
+    /// The outputs of the two encoder blocks the alignment head reads, when asked for.
+    pub(crate) alignment: Option<AlignmentStates>,
+}
+
+/// The two encoder block outputs the alignment head reads (before the final norm),
+/// `[1, T_enc, encoder width]` each.
+pub(crate) struct AlignmentStates {
+    word_timestamp: Array3<f32>,
+    word_boundary: Array3<f32>,
+}
+
+/// Logits of the alignment head for one chunk.
+pub(crate) struct AlignmentLogits {
+    /// `[T_enc, CTC classes]`
+    pub(crate) word_timestamp: Array2<f32>,
+    /// `[spectrogram frames, 2]`: word start and word end.
+    pub(crate) word_boundary: Array2<f32>,
 }
 
 /// Per-layer cache tensor for one of `{decoder, encoder}.{key, value}`.
-/// Shape: `[batch=1, NUM_KV_HEADS, seq_len, HEAD_DIM]`.
+/// Shape: `[batch=1, heads, seq_len, head_dim]`.
 type LayerCache = Array4<f32>;
 
 /// Decoder `past_key_values` cache split into self-attention (`decoder_*`)
@@ -43,13 +70,14 @@ pub(crate) struct CoherePastKv {
 }
 
 impl CoherePastKv {
-    pub(crate) fn empty() -> Self {
-        let zero = Array4::<f32>::zeros((1, NUM_KV_HEADS, 0, HEAD_DIM));
+    fn empty(layout: CacheLayout) -> Self {
+        let decoder = Array4::<f32>::zeros((1, layout.self_heads, 0, layout.head_dim));
+        let encoder = Array4::<f32>::zeros((1, layout.cross_heads, 0, layout.head_dim));
         Self {
-            decoder_k: vec![zero.clone(); NUM_DECODER_LAYERS],
-            decoder_v: vec![zero.clone(); NUM_DECODER_LAYERS],
-            encoder_k: Arc::new(vec![zero.clone(); NUM_DECODER_LAYERS]),
-            encoder_v: Arc::new(vec![zero; NUM_DECODER_LAYERS]),
+            decoder_k: vec![decoder.clone(); layout.layers],
+            decoder_v: vec![decoder; layout.layers],
+            encoder_k: Arc::new(vec![encoder.clone(); layout.layers]),
+            encoder_v: Arc::new(vec![encoder; layout.layers]),
         }
     }
 
@@ -62,6 +90,9 @@ impl CoherePastKv {
 pub(crate) struct CohereModel {
     encoder: Encoder,
     decoder: Decoder,
+    layout: CacheLayout,
+    /// `alignment_head.onnx`, for word timestamps.
+    alignment_head: Option<AlignmentHead>,
 }
 
 /// The encoder graph, on whichever backend the execution configuration selects.
@@ -69,7 +100,7 @@ enum Encoder {
     #[cfg(feature = "ort")]
     Ort(Session),
     #[cfg(feature = "burn")]
-    Burn(Box<CohereEncoder>),
+    Burn(Box<Cohere2Encoder>),
 }
 
 /// The merged decoder graph, on whichever backend the execution configuration selects.
@@ -77,7 +108,15 @@ enum Decoder {
     #[cfg(feature = "ort")]
     Ort(Session),
     #[cfg(feature = "burn")]
-    Burn(Box<CohereDecoder>),
+    Burn(Box<Cohere2Decoder>),
+}
+
+/// The alignment head, on the encoder's backend.
+enum AlignmentHead {
+    #[cfg(feature = "ort")]
+    Ort(Session),
+    #[cfg(feature = "burn")]
+    Burn(Box<Cohere2AlignmentHead>),
 }
 
 impl CohereModel {
@@ -90,60 +129,62 @@ impl CohereModel {
         // burn reads fp32 exports only.
         #[cfg(feature = "burn")]
         if exec_config.execution_provider.is_burn() {
-            let encoder_path = Self::find_file(
-                model_dir,
-                &["onnx/encoder_model.onnx", "encoder_model.onnx"],
-            )?;
-            let decoder_path = Self::find_file(
-                model_dir,
-                &[
-                    "onnx/decoder_model_merged.onnx",
-                    "decoder_model_merged.onnx",
-                ],
-            )?;
+            let encoder_path = Self::find_file(model_dir, &["encoder_model.onnx"])?;
+            let decoder_path = Self::find_file(model_dir, &["decoder_model_merged.onnx"])?;
             let provider = exec_config.execution_provider;
-            let encoder = CohereEncoder::load(&encoder_path, provider)?;
-            let decoder = CohereDecoder::load(&decoder_path, provider.per_token_provider())?;
+            let decoder_inputs = crate::burn_backend::onnx::OnnxFile::open(&decoder_path)?
+                .info
+                .inputs;
+            let layout = cache_layout(&decoder_inputs)?;
+            let encoder = Cohere2Encoder::load(&encoder_path, provider)?;
+            let decoder = Cohere2Decoder::load(&decoder_path, provider.per_token_provider())?;
+            let alignment_head = match Self::find_file(model_dir, &["alignment_head.onnx"]) {
+                Ok(path) => Some(AlignmentHead::Burn(Box::new(Cohere2AlignmentHead::load(
+                    &path, provider,
+                )?))),
+                Err(_) => None,
+            };
             return Ok(Self {
                 encoder: Encoder::Burn(Box::new(encoder)),
                 decoder: Decoder::Burn(Box::new(decoder)),
+                layout,
+                alignment_head,
             });
         }
         #[cfg(feature = "ort")]
         {
-            // Try int8 quantised first, then fp32, then fp16. Both flat
-            // (`encoder_model_quantized.onnx` next to the directory root) and
-            // nested (`onnx/encoder_model_quantized.onnx` as in the
-            // onnx-community HF repo) layouts are supported.
+            // int8 when it's there, else fp32
             let encoder_path = Self::find_file(
                 model_dir,
-                &[
-                    "onnx/encoder_model_quantized.onnx",
-                    "encoder_model_quantized.onnx",
-                    "onnx/encoder_model.onnx",
-                    "encoder_model.onnx",
-                    "onnx/encoder_model_fp16.onnx",
-                    "encoder_model_fp16.onnx",
-                ],
+                &["encoder_model_quantized.onnx", "encoder_model.onnx"],
             )?;
             let decoder_path = Self::find_file(
                 model_dir,
                 &[
-                    "onnx/decoder_model_merged_quantized.onnx",
                     "decoder_model_merged_quantized.onnx",
-                    "onnx/decoder_model_merged.onnx",
                     "decoder_model_merged.onnx",
-                    "onnx/decoder_model_merged_fp16.onnx",
-                    "decoder_model_merged_fp16.onnx",
                 ],
             )?;
 
             let encoder = exec_config.build_session(&encoder_path)?;
             let decoder = exec_config.build_session(&decoder_path)?;
+            let inputs: Vec<(String, Vec<i64>)> = decoder
+                .inputs()
+                .iter()
+                .filter_map(|i| Some((i.name().to_string(), i.dtype().tensor_shape()?.to_vec())))
+                .collect();
+            let layout = cache_layout(&inputs)?;
+
+            let alignment_head = match Self::find_file(model_dir, &["alignment_head.onnx"]) {
+                Ok(path) => Some(AlignmentHead::Ort(exec_config.build_session(&path)?)),
+                Err(_) => None,
+            };
 
             Ok(Self {
                 encoder: Encoder::Ort(encoder),
                 decoder: Decoder::Ort(decoder),
+                layout,
+                alignment_head,
             })
         }
         #[cfg(not(feature = "ort"))]
@@ -155,23 +196,69 @@ impl CohereModel {
         }
     }
 
-    /// Run the encoder on log-mel features with shape `[1, T, N_MELS]`.
+    /// The cache before the first decoder step.
+    pub(crate) fn empty_cache(&self) -> CoherePastKv {
+        CoherePastKv::empty(self.layout)
+    }
+
+    /// Whether the folder has the alignment head, which word timestamps need.
+    pub(crate) fn has_alignment_head(&self) -> bool {
+        self.alignment_head.is_some()
+    }
+
+    /// Encoder on `[1, T, N_MELS]` features. With `alignment`, also keeps the head's inputs.
     pub(crate) fn run_encoder(
         &mut self,
         input_features: &Array3<f32>,
+        alignment: bool,
     ) -> Result<CohereEncoderOutput> {
-        let hidden_states = match &mut self.encoder {
+        match &mut self.encoder {
             #[cfg(feature = "ort")]
-            Encoder::Ort(session) => ort_encoder(session, input_features)?,
+            Encoder::Ort(session) => ort_encoder(session, input_features, alignment),
             #[cfg(feature = "burn")]
-            Encoder::Burn(encoder) => encoder.run(input_features.view())?,
-        };
-        Ok(CohereEncoderOutput { hidden_states })
+            Encoder::Burn(encoder) => {
+                let (hidden_states, word_timestamp, word_boundary) =
+                    encoder.run(input_features.view())?;
+                Ok(CohereEncoderOutput {
+                    hidden_states,
+                    alignment: alignment.then_some(AlignmentStates {
+                        word_timestamp,
+                        word_boundary,
+                    }),
+                })
+            }
+        }
     }
 
-    /// Run one decoder step. Returns logits for the LAST output position
-    /// only (we always pass `num_logits_to_keep=1` since we only need the
-    /// next-token distribution for greedy decoding) and the new past_kv.
+    /// Run the alignment head on the encoder states of one chunk and its log-mel features.
+    pub(crate) fn run_alignment_head(
+        &mut self,
+        states: &AlignmentStates,
+        input_features: &Array3<f32>,
+    ) -> Result<AlignmentLogits> {
+        let head = self
+            .alignment_head
+            .as_mut()
+            .ok_or_else(|| Error::Config("this export has no alignment_head.onnx".into()))?;
+        match head {
+            #[cfg(feature = "ort")]
+            AlignmentHead::Ort(session) => ort_alignment_head(session, states, input_features),
+            #[cfg(feature = "burn")]
+            AlignmentHead::Burn(head) => {
+                let (word_timestamp, word_boundary) = head.run(
+                    states.word_timestamp.view(),
+                    states.word_boundary.view(),
+                    input_features.view(),
+                )?;
+                Ok(AlignmentLogits {
+                    word_timestamp: word_timestamp.index_axis_move(ndarray::Axis(0), 0),
+                    word_boundary: word_boundary.index_axis_move(ndarray::Axis(0), 0),
+                })
+            }
+        }
+    }
+
+    /// One decoder step: the logits of the last position and the new cache.
     pub(crate) fn run_decoder_step(
         &mut self,
         tokens: &Array2<i64>,
@@ -180,23 +267,11 @@ impl CohereModel {
     ) -> Result<(Array1<f32>, CoherePastKv)> {
         match &mut self.decoder {
             #[cfg(feature = "ort")]
-            Decoder::Ort(session) => ort_decoder_step(session, tokens, past_kv, encoder_out),
-            #[cfg(feature = "burn")]
-            Decoder::Burn(decoder) => {
-                let ids = tokens
-                    .as_slice()
-                    .ok_or_else(|| Error::Model("tokens not contiguous".into()))?;
-                let (logits, past) = match (past_kv.past_decoder_len(), ids) {
-                    (0, _) => decoder.first_step(ids, encoder_out.hidden_states.view())?,
-                    (_, &[token]) => decoder.next_step(token, past_kv)?,
-                    _ => {
-                        return Err(Error::Model(
-                            "Cohere on burn decodes one token per step after the prompt".into(),
-                        ));
-                    }
-                };
-                Ok((Array1::from_vec(logits), past))
+            Decoder::Ort(decoder) => {
+                ort_decoder_step(decoder, self.layout, tokens, past_kv, encoder_out)
             }
+            #[cfg(feature = "burn")]
+            Decoder::Burn(decoder) => burn_decoder_step(decoder, tokens, past_kv, encoder_out),
         }
     }
 
@@ -215,40 +290,98 @@ impl CohereModel {
     }
 }
 
+/// One decoder step on burn: the first step takes the whole prompt, later steps one token.
+#[cfg(feature = "burn")]
+fn burn_decoder_step(
+    decoder: &mut Cohere2Decoder,
+    tokens: &Array2<i64>,
+    past_kv: &CoherePastKv,
+    encoder_out: &CohereEncoderOutput,
+) -> Result<(Array1<f32>, CoherePastKv)> {
+    let ids = tokens
+        .as_slice()
+        .ok_or_else(|| Error::Model("tokens not contiguous".into()))?;
+    let (logits, past) = match (past_kv.past_decoder_len(), ids) {
+        (0, _) => decoder.first_step(ids, encoder_out.hidden_states.view())?,
+        (_, &[token]) => decoder.next_step(token, past_kv)?,
+        _ => {
+            return Err(Error::Model(
+                "Cohere on burn decodes one token per step after the prompt".into(),
+            ));
+        }
+    };
+    Ok((Array1::from_vec(logits), past))
+}
+
+/// The alignment head on ONNX Runtime.
 #[cfg(feature = "ort")]
-fn ort_encoder(session: &mut Session, input_features: &Array3<f32>) -> Result<Array3<f32>> {
+fn ort_alignment_head(
+    session: &mut Session,
+    states: &AlignmentStates,
+    input_features: &Array3<f32>,
+) -> Result<AlignmentLogits> {
+    let outputs = session.run(ort::inputs!(
+        "word_timestamp_hidden_states" => ort::value::TensorRef::<f32>::from_array_view(states.word_timestamp.view())?,
+        "word_boundary_hidden_states" => ort::value::TensorRef::<f32>::from_array_view(states.word_boundary.view())?,
+        "input_features" => ort::value::TensorRef::<f32>::from_array_view(input_features.view())?,
+    ))?;
+    // [1, frames, n] -> [frames, n]
+    let logits = |name: &str| -> Result<Array2<f32>> {
+        Ok(extract_3d_f32(&outputs[name], name)?.index_axis_move(Axis(0), 0))
+    };
+    Ok(AlignmentLogits {
+        word_timestamp: logits("word_timestamp_logits")?,
+        word_boundary: logits("word_boundary_logits")?,
+    })
+}
+
+#[cfg(feature = "ort")]
+fn ort_encoder(
+    session: &mut Session,
+    input_features: &Array3<f32>,
+    alignment: bool,
+) -> Result<CohereEncoderOutput> {
     let features_ref = ort::value::TensorRef::<f32>::from_array_view(input_features.view())?;
     let outputs = session.run(ort::inputs!(
         "input_features" => features_ref,
     ))?;
 
-    let (h_shape, h_data) = outputs["last_hidden_state"]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| Error::Model(format!("Failed to extract last_hidden_state: {e}")))?;
-
-    let hidden_states = Array3::from_shape_vec(
-        (
-            h_shape[0] as usize,
-            h_shape[1] as usize,
-            h_shape[2] as usize,
-        ),
-        h_data.to_vec(),
-    )
-    .map_err(|e| Error::Model(format!("Failed to reshape last_hidden_state: {e}")))?;
-
-    Ok(hidden_states)
+    let tensor = |name: &str| -> Result<Array3<f32>> {
+        let value = outputs.get(name).ok_or_else(|| {
+            Error::Config(format!(
+                "the Cohere encoder has no {name} output: export it again with \
+                 scripts/export_cohere_transcribe2.py"
+            ))
+        })?;
+        extract_3d_f32(value, name)
+    };
+    let alignment = if alignment {
+        Some(AlignmentStates {
+            word_timestamp: tensor("word_timestamp_hidden_states")?,
+            word_boundary: tensor("word_boundary_hidden_states")?,
+        })
+    } else {
+        None
+    };
+    Ok(CohereEncoderOutput {
+        hidden_states: tensor("last_hidden_state")?,
+        alignment,
+    })
 }
 
 /// One step of the merged decoder on ONNX Runtime: returns the logits of the last position
-/// (`num_logits_to_keep=1`, since greedy decoding needs only the next-token distribution) and
-/// the new past_kv.
+/// (greedy decoding needs only the next-token distribution) and the new past_kv.
 #[cfg(feature = "ort")]
 fn ort_decoder_step(
-    session: &mut Session,
+    decoder: &mut Session,
+    layout: CacheLayout,
     tokens: &Array2<i64>,
     past_kv: &CoherePastKv,
     encoder_out: &CohereEncoderOutput,
 ) -> Result<(Array1<f32>, CoherePastKv)> {
+    use ort::session::SessionInputValue;
+    use ort::value::TensorRef;
+
     let seq_len = tokens.shape()[1];
     let past_len = past_kv.past_decoder_len();
     let total_len = past_len + seq_len;
@@ -260,94 +393,47 @@ fn ort_decoder_step(
     )
     .map_err(|e| Error::Model(format!("position_ids shape mismatch: {e}")))?;
 
-    // attention_mask: [1, total_len] all-ones (covers past + current tokens)
-    let attention_mask = Array2::<i64>::from_elem((1, total_len), 1);
+    // once the cross-attn cache is filled, pass an empty encoder output: the graph appends its
+    // keys/values to the cache
+    let hidden = &encoder_out.hidden_states;
+    let no_hidden = Array3::<f32>::zeros((1, 0, hidden.shape()[2]));
+    let hidden = if past_kv.encoder_k[0].shape()[2] > 0 {
+        &no_hidden
+    } else {
+        hidden
+    };
 
-    // num_logits_to_keep: scalar i64 = 1 (only need the last position)
-    let num_logits = ndarray::Array0::<i64>::from_elem((), 1);
+    // Large tensors are borrowed as views to avoid per-step copies.
+    let mut inputs: Vec<(String, SessionInputValue)> = vec![
+        (
+            "input_ids".into(),
+            TensorRef::from_array_view(tokens.view())?.into(),
+        ),
+        (
+            "position_ids".into(),
+            TensorRef::from_array_view(position_ids.view())?.into(),
+        ),
+        (
+            "encoder_hidden_states".into(),
+            TensorRef::from_array_view(hidden.view())?.into(),
+        ),
+    ];
+    for i in 0..layout.layers {
+        for (part, cache) in [
+            ("decoder.key", &past_kv.decoder_k[i]),
+            ("decoder.value", &past_kv.decoder_v[i]),
+            ("encoder.key", &past_kv.encoder_k[i]),
+            ("encoder.value", &past_kv.encoder_v[i]),
+        ] {
+            inputs.push((
+                format!("past_key_values.{i}.{part}"),
+                TensorRef::from_array_view(cache.view())?.into(),
+            ));
+        }
+    }
+    let outputs = decoder.run(inputs)?;
 
-    // Borrow large tensors as views to avoid per-step copies.
-    let tokens_ref = ort::value::TensorRef::<i64>::from_array_view(tokens.view())?;
-    let attn_ref = ort::value::TensorRef::<i64>::from_array_view(attention_mask.view())?;
-    let pos_ref = ort::value::TensorRef::<i64>::from_array_view(position_ids.view())?;
-    let enc_ref = ort::value::TensorRef::<f32>::from_array_view(encoder_out.hidden_states.view())?;
-
-    let dk0 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[0].view())?;
-    let dv0 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[0].view())?;
-    let ek0 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[0].view())?;
-    let ev0 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[0].view())?;
-    let dk1 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[1].view())?;
-    let dv1 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[1].view())?;
-    let ek1 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[1].view())?;
-    let ev1 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[1].view())?;
-    let dk2 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[2].view())?;
-    let dv2 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[2].view())?;
-    let ek2 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[2].view())?;
-    let ev2 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[2].view())?;
-    let dk3 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[3].view())?;
-    let dv3 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[3].view())?;
-    let ek3 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[3].view())?;
-    let ev3 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[3].view())?;
-    let dk4 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[4].view())?;
-    let dv4 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[4].view())?;
-    let ek4 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[4].view())?;
-    let ev4 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[4].view())?;
-    let dk5 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[5].view())?;
-    let dv5 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[5].view())?;
-    let ek5 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[5].view())?;
-    let ev5 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[5].view())?;
-    let dk6 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[6].view())?;
-    let dv6 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[6].view())?;
-    let ek6 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[6].view())?;
-    let ev6 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[6].view())?;
-    let dk7 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_k[7].view())?;
-    let dv7 = ort::value::TensorRef::<f32>::from_array_view(past_kv.decoder_v[7].view())?;
-    let ek7 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_k[7].view())?;
-    let ev7 = ort::value::TensorRef::<f32>::from_array_view(past_kv.encoder_v[7].view())?;
-
-    let outputs = session.run(ort::inputs!(
-        "input_ids" => tokens_ref,
-        "attention_mask" => attn_ref,
-        "position_ids" => pos_ref,
-        "num_logits_to_keep" => ort::value::Value::from_array(num_logits)?,
-        "encoder_hidden_states" => enc_ref,
-        "past_key_values.0.decoder.key" => dk0,
-        "past_key_values.0.decoder.value" => dv0,
-        "past_key_values.0.encoder.key" => ek0,
-        "past_key_values.0.encoder.value" => ev0,
-        "past_key_values.1.decoder.key" => dk1,
-        "past_key_values.1.decoder.value" => dv1,
-        "past_key_values.1.encoder.key" => ek1,
-        "past_key_values.1.encoder.value" => ev1,
-        "past_key_values.2.decoder.key" => dk2,
-        "past_key_values.2.decoder.value" => dv2,
-        "past_key_values.2.encoder.key" => ek2,
-        "past_key_values.2.encoder.value" => ev2,
-        "past_key_values.3.decoder.key" => dk3,
-        "past_key_values.3.decoder.value" => dv3,
-        "past_key_values.3.encoder.key" => ek3,
-        "past_key_values.3.encoder.value" => ev3,
-        "past_key_values.4.decoder.key" => dk4,
-        "past_key_values.4.decoder.value" => dv4,
-        "past_key_values.4.encoder.key" => ek4,
-        "past_key_values.4.encoder.value" => ev4,
-        "past_key_values.5.decoder.key" => dk5,
-        "past_key_values.5.decoder.value" => dv5,
-        "past_key_values.5.encoder.key" => ek5,
-        "past_key_values.5.encoder.value" => ev5,
-        "past_key_values.6.decoder.key" => dk6,
-        "past_key_values.6.decoder.value" => dv6,
-        "past_key_values.6.encoder.key" => ek6,
-        "past_key_values.6.encoder.value" => ev6,
-        "past_key_values.7.decoder.key" => dk7,
-        "past_key_values.7.decoder.value" => dv7,
-        "past_key_values.7.encoder.key" => ek7,
-        "past_key_values.7.encoder.value" => ev7,
-    ))?;
-
-    // logits: [1, n_positions, vocab_size]. With num_logits_to_keep=1
-    // n_positions is 1, but we slice the last position defensively in
-    // case the model ever returns all positions.
+    // logits: [1, n_positions, vocab_size]; only the last position is needed.
     let (l_shape, l_data) = outputs["logits"]
         .try_extract_tensor::<f32>()
         .map_err(|e| Error::Model(format!("Failed to extract logits: {e}")))?;
@@ -356,56 +442,33 @@ fn ort_decoder_step(
     let last_start = n_positions.saturating_sub(1) * vocab_size;
     let logits = Array1::from_vec(l_data[last_start..last_start + vocab_size].to_vec());
 
-    let new_past = read_past_kv(&outputs, past_kv)?;
+    let new_past = read_past_kv(&outputs, past_kv, layout.layers)?;
 
     Ok((logits, new_past))
-}
-
-#[cfg(feature = "ort")]
-/// Extract a 4-D `[1, NUM_KV_HEADS, seq, HEAD_DIM]` cache tensor from the
-/// decoder outputs by name.
-fn extract_cache(outputs: &ort::session::SessionOutputs, name: &str) -> Result<LayerCache> {
-    let (shape, data) = outputs[name]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| Error::Model(format!("Failed to extract {name}: {e}")))?;
-    Array4::from_shape_vec(
-        (
-            shape[0] as usize,
-            shape[1] as usize,
-            shape[2] as usize,
-            shape[3] as usize,
-        ),
-        data.to_vec(),
-    )
-    .map_err(|e| Error::Model(format!("Failed to reshape {name}: {e}")))
 }
 
 #[cfg(feature = "ort")]
 fn read_past_kv(
     outputs: &ort::session::SessionOutputs,
     past: &CoherePastKv,
+    layers: usize,
 ) -> Result<CoherePastKv> {
-    let mut decoder_k = Vec::with_capacity(NUM_DECODER_LAYERS);
-    let mut decoder_v = Vec::with_capacity(NUM_DECODER_LAYERS);
-    for i in 0..NUM_DECODER_LAYERS {
-        decoder_k.push(extract_cache(outputs, &format!("present.{i}.decoder.key"))?);
-        decoder_v.push(extract_cache(
-            outputs,
-            &format!("present.{i}.decoder.value"),
-        )?);
+    let cache = |name: String| extract_4d_f32(&outputs[name.as_str()], &name);
+    let mut decoder_k = Vec::with_capacity(layers);
+    let mut decoder_v = Vec::with_capacity(layers);
+    for i in 0..layers {
+        decoder_k.push(cache(format!("present.{i}.decoder.key"))?);
+        decoder_v.push(cache(format!("present.{i}.decoder.value"))?);
     }
-    // Only the first step computes the encoder caches; later steps return them empty.
+    // only the first step computes the encoder caches; later steps return them empty
     let (encoder_k, encoder_v) = if past.encoder_k[0].shape()[2] > 0 {
         (Arc::clone(&past.encoder_k), Arc::clone(&past.encoder_v))
     } else {
-        let mut encoder_k = Vec::with_capacity(NUM_DECODER_LAYERS);
-        let mut encoder_v = Vec::with_capacity(NUM_DECODER_LAYERS);
-        for i in 0..NUM_DECODER_LAYERS {
-            encoder_k.push(extract_cache(outputs, &format!("present.{i}.encoder.key"))?);
-            encoder_v.push(extract_cache(
-                outputs,
-                &format!("present.{i}.encoder.value"),
-            )?);
+        let mut encoder_k = Vec::with_capacity(layers);
+        let mut encoder_v = Vec::with_capacity(layers);
+        for i in 0..layers {
+            encoder_k.push(cache(format!("present.{i}.encoder.key"))?);
+            encoder_v.push(cache(format!("present.{i}.encoder.value"))?);
         }
         (Arc::new(encoder_k), Arc::new(encoder_v))
     };
@@ -414,5 +477,45 @@ fn read_past_kv(
         decoder_v,
         encoder_k,
         encoder_v,
+    })
+}
+
+/// Cache sizes from the decoder inputs `(name, shape)`: layers from the
+/// `past_key_values.N.decoder.key` inputs, heads and head size from their shapes.
+fn cache_layout(inputs: &[(String, Vec<i64>)]) -> Result<CacheLayout> {
+    let dims = |name: &str| -> Result<(usize, usize)> {
+        let (_, shape) = inputs
+            .iter()
+            .find(|(n, _)| n == name)
+            .ok_or_else(|| Error::Config(format!("Cohere decoder has no {name} input")))?;
+        match shape
+            .iter()
+            .map(|&d| usize::try_from(d).ok())
+            .collect::<Vec<_>>()[..]
+        {
+            [_, Some(heads), _, Some(head_dim)] if heads > 0 && head_dim > 0 => {
+                Ok((heads, head_dim))
+            }
+            _ => Err(Error::Config(format!(
+                "Cohere decoder input {name} has shape {shape:?}, expected [batch, heads, seq, head_dim]"
+            ))),
+        }
+    };
+    let layers = inputs
+        .iter()
+        .filter(|(name, _)| name.starts_with("past_key_values.") && name.ends_with(".decoder.key"))
+        .count();
+    if layers == 0 {
+        return Err(Error::Config(
+            "Cohere decoder has no past_key_values inputs".into(),
+        ));
+    }
+    let (self_heads, head_dim) = dims("past_key_values.0.decoder.key")?;
+    let (cross_heads, _) = dims("past_key_values.0.encoder.key")?;
+    Ok(CacheLayout {
+        layers,
+        self_heads,
+        cross_heads,
+        head_dim,
     })
 }

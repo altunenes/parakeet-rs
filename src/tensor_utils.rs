@@ -80,6 +80,15 @@ pub(crate) fn extract_scalar_i64(value: &DynValue, name: &str) -> Result<i64> {
         .ok_or_else(|| Error::Model(format!("Empty tensor for {name}")))
 }
 
+/// Log-softmax of a row of logits.
+#[cfg(feature = "cohere")]
+pub(crate) fn log_softmax(row: impl Iterator<Item = f32> + Clone) -> Vec<f32> {
+    let max = row.clone().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f32 = row.clone().map(|x| (x - max).exp()).sum();
+    let log_sum = sum.ln();
+    row.map(|x| x - max - log_sum).collect()
+}
+
 /// Greedy argmax over f32 logits: index and value of the first maximum
 pub(crate) fn argmax_f32(values: impl IntoIterator<Item = f32>) -> (usize, f32) {
     let mut max_idx = 0;
