@@ -20,7 +20,7 @@ Fast speech recognition and diarization with NVIDIA's Parakeet models, on ONNX R
 | [Multitalker](https://huggingface.co/nvidia/multitalker-parakeet-streaming-0.6b-v1) | Streaming, per speaker | eng | [multitalker-parakeet-streaming-0.6b-v1](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-parakeet-streaming-0.6b-v1) | `multitalker` |
 | **Multitalker TDT** | Offline, per speaker, overlaps ([how](https://altunenes.github.io/posts/multitalker/)) | 25 | [multitalker-tdt-0.6b-v3](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-tdt-0.6b-v3) | `multitalker_tdt` |
 | **Multitalker TDT** (Ultra) | Same, on [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) ([how](https://altunenes.github.io/posts/multitalker/)) | 25 | [multitalker-parakeet-ultra](https://huggingface.co/altunenes/parakeet-rs/tree/main/multitalker-parakeet-ultra) | `multitalker_tdt` |
-| [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (2B and [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)) | Offline, long form, word and sentence times | 14 | [cohere-transcribe-2.0](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0), [nano](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0-nano) | `cohere` |
+| [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (2B and [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)) | Offline| 14 | [cohere-transcribe-2.0](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0), [nano](https://huggingface.co/altunenes/parakeet-rs/tree/main/cohere-transcribe-2.0-nano) | `cohere` |
 | [Nemotron-3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) | Who speaks when, up to 8 | any | [nemotron-3-diarization](https://huggingface.co/altunenes/parakeet-rs/tree/main/nemotron-3-diarization) | `diarization` |
 
 Download a folder and pass it to `from_pretrained`:
@@ -119,7 +119,7 @@ print!("{}", model.flush()?);
 <summary><b>Multitalker</b> (streaming, per speaker, eng)</summary>
 
 ```toml
-parakeet-rs = { version = "0.4", features = ["multitalker"] }
+parakeet-rs = { version = "0.5", features = ["multitalker"] }
 ```
 ```rust
 use parakeet_rs::MultitalkerASR;
@@ -146,7 +146,7 @@ See `examples/multitalker.rs` for latency modes.
 parakeet-tdt-0.6b-v3 or Parakeet Ultra with speaker kernels: one transcript per speaker, even when
 they talk over each other. Any audio length. Both folders work with the same code.
 ```toml
-parakeet-rs = { version = "0.4", features = ["sortformer"] }
+parakeet-rs = { version = "0.5", features = ["sortformer"] }
 ```
 ```rust
 use parakeet_rs::MultitalkerTDT;
@@ -177,7 +177,7 @@ plain TDT or Ultra, so single speaker audio loses nothing. Details in the
 
 Yes, "parakeets🦜" talk about more than just NVIDIA :-P
 ```toml
-parakeet-rs = { version = "0.4", features = ["cohere"] }
+parakeet-rs = { version = "0.5", features = ["cohere"] }
 ```
 ```rust
 use parakeet_rs::{CohereASR, TimestampMode, TranscriptMode};
@@ -199,7 +199,7 @@ Files: `encoder_model.onnx`, `decoder_model_merged.onnx`, `alignment_head.onnx` 
 <summary><b>Nemotron-3 Diarization</b> (Sortformer v3, up to 8 speakers)</summary>
 
 ```toml
-parakeet-rs = { version = "0.4", features = ["sortformer"] }
+parakeet-rs = { version = "0.5", features = ["sortformer"] }
 ```
 ```rust
 use parakeet_rs::sortformer::{DiarizationConfig, Sortformer, StreamingProfile};
@@ -254,7 +254,7 @@ model.set_hotwords(&["Javert", "TF-IDF"], 1.0); // alpha, see the docs for good 
 
 GPU with ONNX Runtime (falls back to CPU if it fails):
 ```toml
-parakeet-rs = { version = "0.4", features = ["cuda"] }  # or tensorrt, webgpu, directml, migraphx or other ort supported EPs (check cargo features)
+parakeet-rs = { version = "0.5", features = ["cuda"] }  # or tensorrt, webgpu, directml, migraphx or other ort supported EPs (check cargo features)
 ```
 ```rust
 use parakeet_rs::{Parakeet, ExecutionConfig, ExecutionProvider};
@@ -277,7 +277,7 @@ If your app also uses `ort` directly, use the same environment for both: ONNX Ru
 
 Every model also runs on [burn](https://burn.dev), without ONNX Runtime, on CPU or GPU. Same fp32 model files, same transcripts. Cohere 2.0's fp32 export is about 8.6 GB (Nano 1.8 GB), all in memory. Details: [v0.4.0 release notes](https://github.com/altunenes/parakeet-rs/releases/tag/v0.4.0)
 ```toml
-parakeet-rs = { version = "0.4", default-features = false, features = ["metal"] }  # "wgpu" for other GPUs, "burn" for CPU only
+parakeet-rs = { version = "0.5", default-features = false, features = ["metal"] }  # "vulkan","wgpu" etc. (check cargo toml) for other GPUs, "burn" for CPU only
 ```
 
 ```rust
