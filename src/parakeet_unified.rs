@@ -792,9 +792,8 @@ fn rnnt_log_likelihood<'a>(
     logits: impl Fn(usize, usize) -> &'a [f32],
 ) -> f32 {
     let log_prob = |row: &[f32], id: usize| {
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let sum: f32 = row.iter().map(|v| (v - max).exp()).sum();
-        row[id] - max - sum.ln()
+        let max = crate::tensor_utils::argmax_f32(row.iter().copied()).1;
+        crate::tensor_utils::log_softmax_at(row, id, max)
     };
     let log_add = |a: f32, b: f32| {
         let max = a.max(b);

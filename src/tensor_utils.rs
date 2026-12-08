@@ -80,7 +80,14 @@ pub(crate) fn extract_scalar_i64(value: &DynValue, name: &str) -> Result<i64> {
         .ok_or_else(|| Error::Model(format!("Empty tensor for {name}")))
 }
 
-/// Log-softmax of a row of logits.
+/// Log-softmax of `row` at `idx`. `max` is the row's max, which callers often
+/// already have from the argmax, so this is one pass.
+pub(crate) fn log_softmax_at(row: &[f32], idx: usize, max: f32) -> f32 {
+    let sum: f32 = row.iter().map(|x| (x - max).exp()).sum();
+    row[idx] - max - sum.ln()
+}
+
+/// Log-softmax of a whole row of logits.
 #[cfg(feature = "cohere")]
 pub(crate) fn log_softmax(row: impl Iterator<Item = f32> + Clone) -> Vec<f32> {
     let max = row.clone().fold(f32::NEG_INFINITY, f32::max);
@@ -112,5 +119,29 @@ mod tests {
         assert_eq!(argmax_f32([1.0, 0.0, 1.0]).0, 0);
         assert_eq!(argmax_f32([f32::NAN, 0.5, 0.3]).0, 1);
         assert_eq!(argmax_f32([]), (0, f32::NEG_INFINITY));
+    }
+
+    const LOGITS: [f32; 5] = [2.0, -1.0, 0.5, 3.5, -4.0];
+
+    #[test]
+    fn log_softmax_at_is_a_log_prob() {
+        let max = argmax_f32(LOGITS).1;
+        let probs: Vec<f32> = (0..LOGITS.len())
+            .map(|i| log_softmax_at(&LOGITS, i, max))
+            .collect();
+        assert!(probs.iter().all(|&p| p.is_finite() && p <= 0.0));
+        assert_eq!(argmax_f32(probs.iter().copied()).0, 3);
+        let total: f32 = probs.iter().map(|p| p.exp()).sum();
+        assert!((total - 1.0).abs() < 1e-5, "sums to {total}");
+    }
+
+    #[cfg(feature = "cohere")]
+    #[test]
+    fn log_softmax_matches_log_softmax_at() {
+        let max = argmax_f32(LOGITS).1;
+        let row = log_softmax(LOGITS.into_iter());
+        for (i, &p) in row.iter().enumerate() {
+            assert_eq!(p, log_softmax_at(&LOGITS, i, max));
+        }
     }
 }
