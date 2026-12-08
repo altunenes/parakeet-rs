@@ -51,16 +51,6 @@ pub struct TokenInfo {
     pub local_frame: usize,
 }
 
-/// Numerically stable log-softmax value at `idx` over the full logits vector.
-///
-/// `max_logit` is the maximum logit, which the greedy decode loop already
-/// computes while taking the argmax — passing it in lets us walk the logits
-/// just once more (the exp-sum) instead of a second max pass.
-fn log_softmax_at(logits: &[f32], idx: usize, max_logit: f32) -> f32 {
-    let lse = max_logit + logits.iter().map(|x| (x - max_logit).exp()).sum::<f32>().ln();
-    logits[idx] - lse
-}
-
 /// Language → prompt embedding index for the multilingual model. Mirrors
 /// `cfg.model_defaults.prompt_dictionary` from the .nemo. Embedded here so
 /// we don't require a sidecar `config.json` next to the ONNX files.
@@ -1012,7 +1002,7 @@ impl Nemotron {
                 let logits_slice = logits
                     .as_slice()
                     .ok_or_else(|| Error::Model("non-contiguous logits".into()))?;
-                let logprob = log_softmax_at(logits_slice, max_idx, max_val);
+                let logprob = crate::tensor_utils::log_softmax_at(logits_slice, max_idx, max_val);
                 tokens.push(TokenInfo {
                     id: max_idx,
                     text: self.vocab.decode_single(max_idx),
@@ -1048,11 +1038,6 @@ impl Nemotron {
 mod tests {
     use super::*;
 
-    /// Max logit, as the decode loop computes it before calling `log_softmax_at`.
-    fn max_logit(logits: &[f32]) -> f32 {
-        logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
-    }
-
     #[test]
     fn frame_to_seconds_is_eighty_ms() {
         // Guards against accidental drift in the subsampling/hop/sample-rate
@@ -1060,43 +1045,6 @@ mod tests {
         let frame_seconds = (SUBSAMPLING_FACTOR * HOP_LENGTH) as f32 / SAMPLE_RATE as f32;
         assert!((frame_seconds - 0.08).abs() < 1e-6);
         assert!((7.0 * frame_seconds - 0.56).abs() < 1e-6);
-    }
-
-    #[test]
-    fn log_softmax_is_finite_and_non_positive() {
-        let logits = [2.0f32, -1.0, 0.5, 3.5, -4.0];
-        let m = max_logit(&logits);
-        for idx in 0..logits.len() {
-            let lp = log_softmax_at(&logits, idx, m);
-            assert!(lp.is_finite(), "logprob at {idx} must be finite");
-            assert!(lp <= 0.0, "log-probability must be <= 0, got {lp}");
-        }
-    }
-
-    #[test]
-    fn log_softmax_peaks_at_argmax() {
-        let logits = [2.0f32, -1.0, 0.5, 3.5, -4.0];
-        let m = max_logit(&logits);
-        let argmax = 3; // 3.5 is the largest
-        let best = log_softmax_at(&logits, argmax, m);
-        for idx in 0..logits.len() {
-            if idx != argmax {
-                assert!(
-                    log_softmax_at(&logits, idx, m) <= best,
-                    "no token may exceed the argmax log-probability"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn log_softmax_sums_to_one() {
-        let logits = [2.0f32, -1.0, 0.5, 3.5, -4.0];
-        let m = max_logit(&logits);
-        let total: f32 = (0..logits.len())
-            .map(|idx| log_softmax_at(&logits, idx, m).exp())
-            .sum();
-        assert!((total - 1.0).abs() < 1e-5, "probabilities must sum to 1, got {total}");
     }
 
     fn vocab(pieces: &[(&str, f32)]) -> SentencePieceVocab {

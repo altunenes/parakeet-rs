@@ -46,6 +46,17 @@ pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<(Vec<f32>, WavSpec)> {
     Ok((samples, spec))
 }
 
+/// Averages interleaved channels into mono.
+pub(crate) fn to_mono(audio: Vec<f32>, channels: u16) -> Vec<f32> {
+    if channels <= 1 {
+        return audio;
+    }
+    audio
+        .chunks(channels as usize)
+        .map(|chunk| chunk.iter().sum::<f32>() / channels as f32)
+        .collect()
+}
+
 pub fn apply_preemphasis(audio: &[f32], coef: f32) -> Vec<f32> {
     if audio.is_empty() {
         return Vec::new();
@@ -222,14 +233,7 @@ pub fn extract_features_with_cache(
         )));
     }
 
-    if channels > 1 {
-        let mono: Vec<f32> = audio
-            .chunks(channels as usize)
-            .map(|chunk| chunk.iter().sum::<f32>() / channels as f32)
-            .collect();
-        audio = mono;
-    }
-
+    audio = to_mono(audio, channels);
     audio = apply_preemphasis(&audio, config.preemphasis);
 
     let spectrogram = stft_with_plan(

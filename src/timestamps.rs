@@ -194,6 +194,78 @@ fn group_by_sentences(tokens: &[TimedToken]) -> Vec<TimedToken> {
     sentences
 }
 
+/// Sentences of `text`, timed by the `words` in them. For models whose words are bits of the
+/// transcript but may skip some of it (Cohere drops punctuation and times ja/zh per char).
+/// A sentence ends at `.?!` before a space or the end, or at `。？！` anywhere; closing quotes
+/// stay with it. A sentence with no timed word joins the one before (or after, if first).
+#[cfg(feature = "cohere")]
+pub(crate) fn sentences_from_text(text: &str, words: &[TimedToken]) -> Vec<TimedToken> {
+    let is_end = |c: char| matches!(c, '.' | '?' | '!' | '。' | '？' | '！');
+    let is_cjk_end = |c: char| matches!(c, '。' | '？' | '！');
+    let is_closer = |c: char| matches!(c, '"' | '\'' | ')' | '”' | '’' | '」' | '』' | '）');
+
+    // byte ranges of the sentences
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut ranges = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < chars.len() {
+        if !is_end(chars[i].1) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < chars.len() && (is_end(chars[j].1) || is_closer(chars[j].1)) {
+            j += 1;
+        }
+        let cut = chars.get(j).map_or(text.len(), |&(at, _)| at);
+        let cjk = chars[i..j].iter().any(|&(_, c)| is_cjk_end(c));
+        if cjk || chars.get(j).is_none_or(|&(_, c)| c.is_whitespace()) {
+            ranges.push(start..cut);
+            start = cut;
+        }
+        i = j;
+    }
+    if !text[start..].trim().is_empty() {
+        ranges.push(start..text.len());
+    }
+
+    // time each sentence by the words found in it, in order
+    let mut times: Vec<Option<(f32, f32)>> = vec![None; ranges.len()];
+    let (mut cursor, mut sentence) = (0, 0);
+    for word in words {
+        let Some(at) = text[cursor..].find(word.text.as_str()) else {
+            continue;
+        };
+        let at = cursor + at;
+        cursor = at + word.text.len();
+        while ranges[sentence].end <= at && sentence + 1 < ranges.len() {
+            sentence += 1;
+        }
+        times[sentence].get_or_insert((word.start, word.end)).1 = word.end;
+    }
+
+    // glue untimed sentences to a neighbour
+    let mut timed: Vec<(std::ops::Range<usize>, (f32, f32))> = Vec::new();
+    let mut carry = None;
+    for (range, time) in ranges.into_iter().zip(times) {
+        match (time, timed.last_mut()) {
+            (Some(time), _) => timed.push((carry.take().unwrap_or(range.start)..range.end, time)),
+            (None, Some(last)) => last.0.end = range.end,
+            (None, None) => {
+                carry.get_or_insert(range.start);
+            }
+        }
+    }
+    timed
+        .into_iter()
+        .map(|(range, (start, end))| TimedToken {
+            text: text[range].trim().to_string(),
+            start,
+            end,
+        })
+        .collect()
+}
+
 // Append `words` to `sentences` as a single formatted sentence
 fn push_sentence(sentences: &mut Vec<TimedToken>, words: &[TimedToken]) {
     let (Some(first), Some(last)) = (words.first(), words.last()) else {
@@ -394,5 +466,64 @@ mod tests {
         // Also test sentence formatting
         let sentence = format_sentence(&words);
         assert_eq!(sentence, "like 100");
+    }
+
+    #[cfg(feature = "cohere")]
+    fn timed(words: &[&str]) -> Vec<TimedToken> {
+        words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| TimedToken {
+                text: w.to_string(),
+                start: i as f32,
+                end: i as f32 + 0.5,
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "cohere")]
+    fn sentences(text: &str, words: &[&str]) -> Vec<(String, f32, f32)> {
+        sentences_from_text(text, &timed(words))
+            .into_iter()
+            .map(|s| (s.text, s.start, s.end))
+            .collect()
+    }
+
+    #[cfg(feature = "cohere")]
+    #[test]
+    fn sentences_from_text_splits_on_ends() {
+        let text = "It costs 3.5 dollars. Really?! He said \"yes.\" Ok";
+        let words = [
+            "It", "costs", "3.5", "dollars.", "Really?!", "He", "said", "\"yes.\"", "Ok",
+        ];
+        assert_eq!(
+            sentences(text, &words),
+            [
+                ("It costs 3.5 dollars.".into(), 0.0, 3.5),
+                ("Really?!".into(), 4.0, 4.5),
+                ("He said \"yes.\"".into(), 5.0, 7.5),
+                ("Ok".into(), 8.0, 8.5),
+            ]
+        );
+    }
+
+    #[cfg(feature = "cohere")]
+    #[test]
+    fn sentences_from_text_cjk_and_untimed() {
+        // punctuation and some chars have no word; "好。" has none at all
+        let text = "很多人。他们有羽毛,会飞。好。";
+        let words = ["很", "多", "他", "们", "羽", "飞"];
+        assert_eq!(
+            sentences(text, &words),
+            [
+                ("很多人。".into(), 0.0, 1.5),
+                ("他们有羽毛,会飞。好。".into(), 2.0, 5.5),
+            ]
+        );
+        assert!(sentences_from_text("", &[]).is_empty());
+        assert_eq!(
+            sentences("嗯。你好。", &["你", "好"]),
+            [("嗯。你好。".into(), 0.0, 1.5)]
+        );
     }
 }

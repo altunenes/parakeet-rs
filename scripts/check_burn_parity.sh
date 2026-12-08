@@ -69,6 +69,7 @@ check multitalker    multitalker multitalker    "$diar"     multitalker/encoder.
 check multitalker-tdt multitalker_tdt multitalker_tdt "$diar" multitalker_tdt/encoder-model.onnx "$diar"
 check diar-offline   diar        "$diar"        offline     "$diar"
 check diar-low       diar        "$diar"        low         "$diar"
-check cohere         cohere      cohere         ""          cohere/encoder_model.onnx cohere/decoder_model_merged.onnx
+check cohere2-nano   cohere      cohere-transcribe-2.0-nano "" cohere-transcribe-2.0-nano/encoder_model.onnx
+check cohere2        cohere      cohere-transcribe-2.0 ""   cohere-transcribe-2.0/encoder_model.onnx
 
 exit $failed
