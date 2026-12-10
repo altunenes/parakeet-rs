@@ -470,9 +470,13 @@ impl Sortformer {
 
     /// Route streaming calls through `router`; calls it declines run on this instance's session.
     /// Has no effect on an instance running on a burn execution provider.
+    /// Sets the left context to 0: a router keys its graphs on the window, and left context would widen it.
+    /// [`Sortformer::set_left_context`] afterwards overrides this, for a router that handles the wider window.
     #[cfg(feature = "ort")]
     pub fn set_session_router(&mut self, router: Box<dyn SessionRouter>) {
         self.router = Some(router);
+        self.left_context = 0;
+        self.reset_state();
     }
 
     /// The current streaming parameters.
