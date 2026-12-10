@@ -44,6 +44,9 @@ const CHUNK_LEN: usize = 340; // Frames per chunk (~27s at 80ms)
 const FIFO_LEN: usize = 40; // FIFO buffer length
 const SPKCACHE_LEN: usize = 264; // Speaker cache length
 const RIGHT_CONTEXT: usize = 40; // Future frames for lookahead
+/// Past frames the pre-encoder sees before each chunk (NeMo's `chunk_left_context`, default 1): its
+/// subsampling convolutions need them, and they are dropped from the outputs, as `forward_streaming_step` does.
+pub const LEFT_CONTEXT: usize = 1;
 const SPKCACHE_UPDATE_PERIOD: usize = 300; // Frames moved from FIFO to cache per update
 pub const SUBSAMPLING: usize = 8; // Audio frames -> model frames
 const UPSAMPLE_FACTOR: usize = 8; // Model (80ms) frames -> output (10ms) frames
@@ -289,6 +292,8 @@ pub struct Sortformer {
     pub spkcache_len: usize,
     pub right_context: usize,
     pub spkcache_update_period: usize,
+    /// Past 80ms frames fed before each chunk and dropped from its outputs ([`LEFT_CONTEXT`]; 0 on a pinned graph).
+    pub left_context: usize,
     // Learned embedding for silence / unused cache slots (from ONNX metadata)
     sil_emb: Array1<f32>, // (EMB_DIM,)
     // Streaming state. note that, Same way as Nemo
@@ -298,6 +303,9 @@ pub struct Sortformer {
     fifo_preds: Array3<f32>,             // (1, 0..fifo_len, NUM_SPEAKERS), 80ms
     // Buffered streaming state (used by feed/flush)
     audio_buffer: Vec<f32>,
+    // The audio just before `audio_buffer` (feed/flush): the left context, plus one frame so its mel frames
+    // are computed on real audio rather than STFT edge padding.
+    audio_history: Vec<f32>,
     elapsed_samples: usize,
     // Mel filterbank (cached)
     mel_basis: Array2<f32>,
@@ -385,12 +393,14 @@ impl Sortformer {
             spkcache_len,
             right_context,
             spkcache_update_period,
+            left_context: if pinned { 0 } else { LEFT_CONTEXT },
             sil_emb,
             spkcache: Array3::zeros((1, 0, EMB_DIM)),
             spkcache_preds: None,
             fifo: Array3::zeros((1, 0, EMB_DIM)),
             fifo_preds: Array3::zeros((1, 0, NUM_SPEAKERS)),
             audio_buffer: Vec::new(),
+            audio_history: Vec::new(),
             elapsed_samples: 0,
             mel_basis,
         };
@@ -496,6 +506,17 @@ impl Sortformer {
         Ok(())
     }
 
+    /// Set the left context in 80ms frames (default [`LEFT_CONTEXT`]), then reset streaming state.
+    /// A graph pinned to fixed input shapes takes none.
+    pub fn set_left_context(&mut self, frames: usize) -> Result<()> {
+        if self.pinned && frames > 0 {
+            return Err(Error::Config("a graph pinned to fixed shapes takes no left context".into()));
+        }
+        self.left_context = frames;
+        self.reset_state();
+        Ok(())
+    }
+
     /// Override the silence embedding, for an ONNX exported without `learnable_sil_emb` metadata.
     pub fn set_silence_embedding(&mut self, embedding: Vec<f32>) -> Result<()> {
         if embedding.len() != EMB_DIM {
@@ -524,6 +545,7 @@ impl Sortformer {
         self.fifo = Array3::zeros((1, 0, EMB_DIM));
         self.fifo_preds = Array3::zeros((1, 0, NUM_SPEAKERS));
         self.audio_buffer.clear();
+        self.audio_history.clear();
         self.elapsed_samples = 0;
     }
 
@@ -690,13 +712,10 @@ impl Sortformer {
         let mut all_segments = Vec::new();
 
         while self.audio_buffer.len() >= feed_samples {
-            let window = &self.audio_buffer[..feed_samples];
-            let features = self.extract_mel_features(window)?;
-            // STFT center=True produces feed_size+1 mel frames from feed_samples audio,
-            // so we always have enough frames: just slice to feed_size...
-            let chunk_feat = features.slice(s![.., ..feed_size, ..]).to_owned();
+            let (chunk_feat, lc) = self.window_features(feed_samples, feed_size)?;
+            let current_len = chunk_feat.shape()[1];
 
-            let chunk_preds = self.streaming_update(&chunk_feat, feed_size)?;
+            let chunk_preds = self.streaming_update(&chunk_feat, current_len, lc)?;
 
             // Binarize with absolute sample offset
             let sample_offset = self.elapsed_samples as u64;
@@ -707,12 +726,41 @@ impl Sortformer {
             }
             all_segments.extend(segments);
 
-            // Advance: stride by chunk_len, keep right_context overlap
-            self.audio_buffer.drain(..stride_samples);
+            // Advance: stride by chunk_len, keep right_context overlap; the strided audio becomes history
+            let strided: Vec<f32> = self.audio_buffer.drain(..stride_samples).collect();
+            self.push_history(&strided);
             self.elapsed_samples += stride_samples;
         }
 
         Ok(all_segments)
+    }
+
+    /// Mel features of the first `n_samples` of the buffer (at most `max_frames` of them), preceded by
+    /// up to `left_context` frames of history, computed over the history too so no frame sits on an
+    /// STFT edge. Returns the features and the left context they start with, in 80ms frames.
+    fn window_features(&self, n_samples: usize, max_frames: usize) -> Result<(Array3<f32>, usize)> {
+        let hist_frames = self.audio_history.len() / HOP_LENGTH;
+        let lc = self.left_context.min(hist_frames / SUBSAMPLING);
+        let mut audio = Vec::with_capacity(self.audio_history.len() + n_samples);
+        audio.extend_from_slice(&self.audio_history);
+        audio.extend_from_slice(&self.audio_buffer[..n_samples]);
+        let features = self.extract_mel_features(&audio)?;
+        let from = hist_frames - lc * SUBSAMPLING;
+        let to = (hist_frames + max_frames).min(features.shape()[1]);
+        Ok((features.slice(s![.., from..to, ..]).to_owned(), lc))
+    }
+
+    /// Keep the last `(left_context + 1)` frames of audio before the buffer.
+    fn push_history(&mut self, audio: &[f32]) {
+        let keep = (self.left_context + 1) * SUBSAMPLING * HOP_LENGTH;
+        if self.left_context == 0 {
+            self.audio_history.clear();
+            return;
+        }
+        self.audio_history.extend_from_slice(audio);
+        if self.audio_history.len() > keep {
+            self.audio_history.drain(..self.audio_history.len() - keep);
+        }
     }
 
     /// Flush remaining buffered audio at end of stream.
@@ -725,24 +773,23 @@ impl Sortformer {
         }
 
         let feed_size = (self.chunk_len + self.right_context) * SUBSAMPLING;
-        let remaining = std::mem::take(&mut self.audio_buffer);
+        let n = self.audio_buffer.len();
+        let (features, lc) = self.window_features(n, feed_size)?;
+        let current_len = features.shape()[1];
 
-        let features = self.extract_mel_features(&remaining)?;
-        let total_mel = features.shape()[1];
-        let current_len = total_mel.min(feed_size);
+        let chunk_feat = self.pad_chunk(features.view(), feed_size);
 
-        let chunk_feat = self.pad_chunk(features.slice(s![.., ..current_len, ..]), feed_size);
-
-        let chunk_preds = self.streaming_update(&chunk_feat, current_len)?;
+        let chunk_preds = self.streaming_update(&chunk_feat, current_len, lc)?;
 
         let sample_offset = self.elapsed_samples as u64;
-        let mut segments =
-            Self::post_process(&self.config, &chunk_preds, remaining.len() as u64);
+        let mut segments = Self::post_process(&self.config, &chunk_preds, n as u64);
         for seg in &mut segments {
             seg.start += sample_offset;
             seg.end += sample_offset;
         }
 
+        let remaining = std::mem::take(&mut self.audio_buffer);
+        self.push_history(&remaining);
         self.elapsed_samples += remaining.len();
 
         Ok(segments)
@@ -779,11 +826,14 @@ impl Sortformer {
         for chunk_idx in 0..num_chunks {
             let start = chunk_idx * chunk_stride;
             let end = (start + feed_size).min(total_frames);
-            let current_len = end - start;
+            // NeMo's streaming_feat_loader: up to left_context frames before the chunk, dropped from its outputs
+            let lc = self.left_context.min(start / SUBSAMPLING);
+            let from = start - lc * SUBSAMPLING;
+            let current_len = end - from;
 
-            let chunk_feat = self.pad_chunk(features.slice(s![.., start..end, ..]), feed_size);
+            let chunk_feat = self.pad_chunk(features.slice(s![.., from..end, ..]), feed_size);
 
-            let chunk_preds = self.streaming_update(&chunk_feat, current_len)?;
+            let chunk_preds = self.streaming_update(&chunk_feat, current_len, lc)?;
             all_chunk_preds.push(chunk_preds);
         }
 
@@ -797,10 +847,13 @@ impl Sortformer {
 
     /// NeMo's streaming_update with smart cache compression. The 80ms predictions update the
     /// FIFO and speaker cache; the chunk's 10ms predictions are returned.
+    /// `chunk_feat` starts with `lc` left-context frames (80ms), which the pre-encoder sees and every
+    /// output drops (NeMo's `streaming_update(..., lc, rc)`).
     fn streaming_update(
         &mut self,
         chunk_feat: &Array3<f32>,
         current_len: usize,
+        lc: usize,
     ) -> Result<Array2<f32>> {
         let spkcache_len = self.spkcache.shape()[1];
         let fifo_len = self.fifo.shape()[1];
@@ -878,7 +931,7 @@ impl Sortformer {
 
         // only keep chunk_len predictions/embeddings... right_context frames
         // participaded in attenttion (__providing lookahead__) but are discarded here.
-        let valid_frames = current_len.div_ceil(SUBSAMPLING);
+        let valid_frames = current_len.div_ceil(SUBSAMPLING).saturating_sub(lc);
         let keep = self.chunk_len.min(valid_frames);
 
         // Extract 80ms predictions for different parts
@@ -892,14 +945,14 @@ impl Sortformer {
         let chunk_preds = preds_diar
             .slice(s![
                 0,
-                spkcache_len + fifo_len..spkcache_len + fifo_len + keep,
+                spkcache_len + fifo_len + lc..spkcache_len + fifo_len + lc + keep,
                 ..
             ])
             .to_owned();
-        let chunk_embs = new_embs.slice(s![0, ..keep, ..]).to_owned();
+        let chunk_embs = new_embs.slice(s![0, lc..lc + keep, ..]).to_owned();
 
         // The same chunk at 10ms: each 80ms frame covers UPSAMPLE_FACTOR output frames.
-        let hires_start = (spkcache_len + fifo_len) * UPSAMPLE_FACTOR;
+        let hires_start = (spkcache_len + fifo_len + lc) * UPSAMPLE_FACTOR;
         let chunk_preds_hires = preds_hires
             .slice(s![0, hires_start..hires_start + keep * UPSAMPLE_FACTOR, ..])
             .to_owned();
