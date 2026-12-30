@@ -180,7 +180,7 @@ Yes, "parakeets🦜" talk about more than just NVIDIA :-P
 parakeet-rs = { version = "0.5", features = ["cohere"] }
 ```
 ```rust
-use parakeet_rs::{CohereASR, TimestampMode, TranscriptMode};
+use parakeet_rs::{CohereASR, TimestampMode, Transcriber, TranscriptMode};
 
 let mut model = CohereASR::from_pretrained("./cohere-transcribe-2.0-nano", Some(config.clone()))?;
 
@@ -189,8 +189,13 @@ let result = model.transcribe(&audio, Some("en"), TranscriptMode::Verbatim, None
 
 // word times from the model's alignment head; Sentences groups them by the text's punctuation
 let result = model.transcribe(&audio, None, TranscriptMode::Clean, Some(TimestampMode::Sentences))?;
+
+// for files and batches, set them once
+model.set_target_lang("de")?;
+model.set_transcript_mode(TranscriptMode::Clean);
+let result = model.transcribe_file("meeting.wav", None)?;
 ```
-`Verbatim` keeps fillers and repeats, `Clean` drops them. Also implements `Transcriber` (auto language, verbatim).
+`Verbatim` keeps fillers and repeats, `Clean` drops them.
 Files: `encoder_model.onnx`, `decoder_model_merged.onnx`, `alignment_head.onnx` (each + `.onnx_data`),
 `tokenizer.json`, `alignment_tokenizer.json`, and int8 `*_quantized.onnx` (burn reads the fp32 files).
 </details>

@@ -153,6 +153,9 @@ pub struct CohereASR {
     max_decode_tokens: usize,
     /// The CTC vocabulary of the alignment head (`alignment_tokenizer.json`).
     aligner: Option<Aligner>,
+    /// For the [`Transcriber`] methods, which don't take a language or mode. `None` detects it.
+    language: Option<String>,
+    mode: TranscriptMode,
 }
 
 impl CohereASR {
@@ -218,6 +221,8 @@ impl CohereASR {
             tokens,
             max_decode_tokens: DEFAULT_MAX_DECODE_TOKENS,
             aligner,
+            language: None,
+            mode: TranscriptMode::default(),
         })
     }
 
@@ -237,6 +242,23 @@ impl CohereASR {
     /// Values above the model's hard limit (4096) are clamped.
     pub fn set_max_decode_tokens(&mut self, max: usize) {
         self.max_decode_tokens = max.clamp(1, MAX_DECODE_TOKENS_LIMIT);
+    }
+
+    /// Language for `transcribe_file`, `transcribe_samples` and `transcribe_batch`, like `"de"`,
+    /// or `"auto"` to detect it (the default). [`Self::transcribe`] takes its own.
+    pub fn set_target_lang(&mut self, lang: &str) -> Result<()> {
+        self.language = if lang == "auto" {
+            None
+        } else {
+            self.lang_token(lang)?;
+            Some(lang.to_string())
+        };
+        Ok(())
+    }
+
+    /// Verbatim (the default) or clean, for the same methods as [`Self::set_target_lang`].
+    pub fn set_transcript_mode(&mut self, mode: TranscriptMode) {
+        self.mode = mode;
     }
 
     /// Transcribe 16 kHz mono f32 samples, any length.
@@ -539,7 +561,9 @@ impl CohereASR {
     }
 }
 
-/// Auto language, verbatim. `None` gives text only; see [`CohereASR::transcribe`].
+/// Language and mode come from [`CohereASR::set_target_lang`] and
+/// [`CohereASR::set_transcript_mode`]. Without timestamps the result is text only, see
+/// [`CohereASR::transcribe`].
 impl Transcriber for CohereASR {
     fn transcribe_samples(
         &mut self,
@@ -550,7 +574,8 @@ impl Transcriber for CohereASR {
     ) -> Result<TranscriptionResult> {
         self.check_sample_rate(sample_rate)?;
         let audio = to_mono(audio, channels);
-        self.transcribe(&audio, None, TranscriptMode::Verbatim, mode)
+        let language = self.language.clone();
+        self.transcribe(&audio, language.as_deref(), self.mode, mode)
     }
 
     fn transcribe_batch(
@@ -560,17 +585,18 @@ impl Transcriber for CohereASR {
         channels: u16,
         mode: Option<TimestampMode>,
     ) -> Vec<Result<TranscriptionResult>> {
+        let language = self.language.clone();
         let ready = self
             .check_sample_rate(sample_rate)
             .and_then(|()| self.check_timestamps(mode))
-            .and_then(|()| self.prompt(None, TranscriptMode::Verbatim));
+            .and_then(|()| self.prompt(language.as_deref(), self.mode));
         let prompt = match ready {
             Ok(prompt) => prompt,
             Err(e) => return batch::same_error(e, clips.len()),
         };
         let clips: Vec<_> = clips.into_iter().map(|c| to_mono(c, channels)).collect();
         let clips: Vec<&[f32]> = clips.iter().map(Vec::as_slice).collect();
-        self.transcribe_clips(&clips, &prompt, None, mode)
+        self.transcribe_clips(&clips, &prompt, language.as_deref(), mode)
     }
 }
 
