@@ -50,6 +50,7 @@
 compile_error!("parakeet-rs needs a backend: enable the `ort` feature (default) or `burn`.");
 
 mod audio;
+mod batch;
 #[cfg(feature = "burn")]
 mod burn_backend;
 mod config;
@@ -85,6 +86,7 @@ mod cohere_align;
 mod tensor_utils;
 mod timestamps;
 mod transcriber;
+mod transducer;
 mod vocab;
 
 pub use error::{Error, Result};

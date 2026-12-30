@@ -9,16 +9,15 @@ use burn::nn::LinearConfig;
 pub struct Submodule1 {
     constant30: burn::module::Param<Tensor<2>>,
     constant78: burn::module::Param<Tensor<1>>,
-    constant79: burn::module::Param<Tensor<1>>,
+    constant83: burn::module::Param<Tensor<1>>,
     constant5: burn::module::Param<Tensor<1>>,
     linear1: Linear,
-    constant82: burn::module::Param<Tensor<1>>,
+    constant87: burn::module::Param<Tensor<1>>,
     constant1: burn::module::Param<Tensor<1>>,
     linear2: Linear,
-    constant85: burn::module::Param<Tensor<1>>,
+    constant91: burn::module::Param<Tensor<1>>,
     constant2: burn::module::Param<Tensor<1>>,
     linear3: Linear,
-    linear4: Linear,
     #[module(skip)]
     device: Device,
 }
@@ -43,7 +42,7 @@ impl Submodule1 {
             false,
             [64].into(),
         );
-        let constant79: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant83: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -65,7 +64,7 @@ impl Submodule1 {
             [1024].into(),
         );
         let linear1 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant82: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant87: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -87,7 +86,7 @@ impl Submodule1 {
             [128].into(),
         );
         let linear2 = LinearConfig::new(1024, 512).with_bias(false).init(device);
-        let constant85: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant91: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -109,20 +108,18 @@ impl Submodule1 {
             [128].into(),
         );
         let linear3 = LinearConfig::new(1024, 512).with_bias(false).init(device);
-        let linear4 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
         Self {
             constant30,
             constant78,
-            constant79,
+            constant83,
             constant5,
             linear1,
-            constant82,
+            constant87,
             constant1,
             linear2,
-            constant85,
+            constant91,
             constant2,
             linear3,
-            linear4,
             device: device.clone(),
         }
     }
@@ -130,8 +127,25 @@ impl Submodule1 {
     pub fn forward(
         &self,
         input_ids: Tensor<2, Int>,
+        encoder_hidden_states: Tensor<3>,
         position_ids: Tensor<2, Int>,
-    ) -> (Tensor<3>, Tensor<3>, Tensor<3>, [i64; 5], Tensor<2>, Tensor<4>, Tensor<4>) {
+        encoder_attention_mask: Tensor<2, Int>,
+    ) -> (
+        Tensor<4>,
+        Tensor<3>,
+        Tensor<3>,
+        i64,
+        [i64; 1],
+        Tensor<4>,
+        Tensor<4>,
+        [i64; 1],
+        Tensor<3>,
+        [i64; 4],
+        [i64; 1],
+        Tensor<4, Bool>,
+        [i64; 4],
+        Tensor<2>,
+    ) {
         let shape1_out1: [i64; 1] = {
             let axes = &input_ids.clone().dims()[1..2];
             let mut output = [0i64; 1];
@@ -141,6 +155,22 @@ impl Submodule1 {
             output
         };
         let squeeze1_out1 = shape1_out1[0] as i64;
+        let shape2_out1: [i64; 1] = {
+            let axes = &encoder_hidden_states.dims()[1..2];
+            let mut output = [0i64; 1];
+            for i in 0..1 {
+                output[i] = axes[i] as i64;
+            }
+            output
+        };
+        let shape3_out1: [i64; 1] = {
+            let axes = &input_ids.clone().dims()[0..1];
+            let mut output = [0i64; 1];
+            for i in 0..1 {
+                output[i] = axes[i] as i64;
+            }
+            output
+        };
         let constant30_out1 = self.constant30.val();
         let gather1_out1 = {
             let axis_size = constant30_out1.clone().dims()[0] as i64;
@@ -154,10 +184,37 @@ impl Submodule1 {
         let constant78_out1 = self.constant78.val();
         let mul1_out1 = cast1_out1
             .mul((constant78_out1).unsqueeze_dims(&[0isize, 1isize]));
-        let constant79_out1 = self.constant79.val();
+        let cast2_out1 = encoder_attention_mask.bool();
+        let unsqueeze2_out1: Tensor<4, Bool> = cast2_out1.unsqueeze_dims::<4>(&[1, 2]);
+        let constant80_out1: [i64; 1] = [1i64];
+        let constant81_out1: [i64; 1] = [1i64];
+        let constant82_out1: [i64; 1] = [1i64];
+        let concat1_out1: [i64; 4usize] = [
+            &constant80_out1[..],
+            &constant81_out1[..],
+            &shape1_out1[..],
+            &constant82_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let expand1_out1 = {
+            let onnx_shape: [i64; 4usize] = concat1_out1;
+            let input_dims = unsqueeze2_out1.dims();
+            let mut shape = onnx_shape;
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..4usize {
+                let dim_offset = i;
+                if shape[dim_offset] == 1 && input_dims[i] > 1 {
+                    shape[dim_offset] = input_dims[i] as i64;
+                }
+            }
+            unsqueeze2_out1.expand(shape)
+        };
+        let constant83_out1 = self.constant83.val();
         let pow1_out1 = gather1_out1
             .clone()
-            .powf((constant79_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant83_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean1_out1 = { pow1_out1.mean_dim(2usize) };
         let sqrt1_out1 = reducemean1_out1.sqrt();
         let reciprocal1_out1 = sqrt1_out1.recip();
@@ -167,12 +224,23 @@ impl Submodule1 {
             .unsqueeze_dims(&[0isize, 1isize])
             .mul(mul2_out1);
         let linear1_out1 = self.linear1.forward(mul3_out1.clone());
-        let reshape1_out1 = linear1_out1.reshape([1, -1, 8, 128]);
+        let constant85_out1: [i64; 1] = [8i64];
+        let constant86_out1: [i64; 1] = [128i64];
+        let concat2_out1: [i64; 4usize] = [
+            &shape3_out1[..],
+            &shape1_out1[..],
+            &constant85_out1[..],
+            &constant86_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let reshape1_out1 = linear1_out1.reshape(concat2_out1);
         let transpose1_out1 = reshape1_out1.permute([0, 2, 1, 3]);
-        let constant82_out1 = self.constant82.val();
+        let constant87_out1 = self.constant87.val();
         let pow2_out1 = transpose1_out1
             .clone()
-            .powf((constant82_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant87_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean2_out1 = { pow2_out1.mean_dim(3usize) };
         let sqrt2_out1 = reducemean2_out1.sqrt();
         let reciprocal2_out1 = sqrt2_out1.recip();
@@ -182,12 +250,23 @@ impl Submodule1 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul4_out1);
         let linear2_out1 = self.linear2.forward(mul3_out1.clone());
-        let reshape2_out1 = linear2_out1.reshape([1, -1, 4, 128]);
+        let constant89_out1: [i64; 1] = [4i64];
+        let constant90_out1: [i64; 1] = [128i64];
+        let concat3_out1: [i64; 4usize] = [
+            &shape3_out1[..],
+            &shape1_out1[..],
+            &constant89_out1[..],
+            &constant90_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let reshape2_out1 = linear2_out1.reshape(concat3_out1);
         let transpose2_out1 = reshape2_out1.permute([0, 2, 1, 3]);
-        let constant85_out1 = self.constant85.val();
+        let constant91_out1 = self.constant91.val();
         let pow3_out1 = transpose2_out1
             .clone()
-            .powf((constant85_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant91_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean3_out1 = { pow3_out1.mean_dim(3usize) };
         let sqrt3_out1 = reducemean3_out1.sqrt();
         let reciprocal3_out1 = sqrt3_out1.recip();
@@ -197,83 +276,164 @@ impl Submodule1 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul6_out1);
         let linear3_out1 = self.linear3.forward(mul3_out1);
-        let reshape3_out1 = linear3_out1.reshape([1, -1, 4, 128]);
+        let reshape3_out1 = linear3_out1.reshape(concat3_out1);
         let transpose3_out1 = reshape3_out1.permute([0, 2, 1, 3]);
         let cos1_out1 = mul1_out1.clone().cos();
         let sin1_out1 = mul1_out1.sin();
         let split_tensors = mul5_out1.split_with_sizes([64, 64].into(), 3);
         let [split1_out1, split1_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze2_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let unsqueeze3_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let mul8_out1 = split1_out1.clone().mul(unsqueeze2_out1.clone());
-        let mul9_out1 = split1_out2.clone().mul(unsqueeze3_out1.clone());
+        let unsqueeze3_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let unsqueeze4_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let mul8_out1 = split1_out1.clone().mul(unsqueeze3_out1.clone());
+        let mul9_out1 = split1_out2.clone().mul(unsqueeze4_out1.clone());
         let sub1_out1 = mul8_out1.sub(mul9_out1);
-        let mul10_out1 = split1_out2.mul(unsqueeze2_out1);
-        let mul11_out1 = split1_out1.mul(unsqueeze3_out1);
+        let mul10_out1 = split1_out2.mul(unsqueeze3_out1);
+        let mul11_out1 = split1_out1.mul(unsqueeze4_out1);
         let add3_out1 = mul10_out1.add(mul11_out1);
-        let concat1_out1 = burn::tensor::Tensor::cat([sub1_out1, add3_out1].into(), 3);
+        let concat4_out1 = burn::tensor::Tensor::cat([sub1_out1, add3_out1].into(), 3);
+        (
+            mul7_out1,
+            cos1_out1,
+            sin1_out1,
+            squeeze1_out1,
+            shape3_out1,
+            transpose3_out1,
+            concat4_out1,
+            shape1_out1,
+            gather1_out1,
+            concat2_out1,
+            shape2_out1,
+            expand1_out1,
+            concat3_out1,
+            constant30_out1,
+        )
+    }
+}
+#[derive(Module, Debug)]
+pub struct Submodule2 {
+    linear4: Linear,
+    constant112: burn::module::Param<Tensor<1>>,
+    constant6: burn::module::Param<Tensor<1>>,
+    linear5: Linear,
+    constant114: burn::module::Param<Tensor<1>>,
+    constant3: burn::module::Param<Tensor<1>>,
+    linear6: Linear,
+    #[module(skip)]
+    device: Device,
+}
+impl Submodule2 {
+    #[allow(unused_variables)]
+    pub fn new(device: &Device) -> Self {
+        let linear4 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant112: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant6: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([1024], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [1024].into(),
+        );
+        let linear5 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant114: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant3: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([128], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [128].into(),
+        );
+        let linear6 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        Self {
+            linear4,
+            constant112,
+            constant6,
+            linear5,
+            constant114,
+            constant3,
+            linear6,
+            device: device.clone(),
+        }
+    }
+    #[allow(clippy::let_and_return, clippy::approx_constant)]
+    pub fn forward(
+        &self,
+        mul7_out1: Tensor<4>,
+        cos1_out1: Tensor<3>,
+        sin1_out1: Tensor<3>,
+        squeeze1_out1: i64,
+        shape3_out1: [i64; 1],
+        transpose3_out1: Tensor<4>,
+        concat4_out1: Tensor<4>,
+        shape1_out1: [i64; 1],
+        gather1_out1: Tensor<3>,
+        concat2_out1: [i64; 4],
+        encoder_hidden_states: Tensor<3>,
+        shape2_out1: [i64; 1],
+    ) -> (
+        Tensor<4>,
+        [i64; 4],
+        Tensor<4>,
+        [i64; 3],
+        Tensor<3>,
+        [i64; 5],
+        [i64; 4],
+        Tensor<4>,
+    ) {
         let split_tensors = mul7_out1.split_with_sizes([64, 64].into(), 3);
         let [split2_out1, split2_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze4_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let unsqueeze5_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let mul12_out1 = split2_out1.clone().mul(unsqueeze4_out1.clone());
-        let mul13_out1 = split2_out2.clone().mul(unsqueeze5_out1.clone());
+        let unsqueeze5_out1: Tensor<4> = cos1_out1.unsqueeze_dims::<4>(&[1]);
+        let unsqueeze6_out1: Tensor<4> = sin1_out1.unsqueeze_dims::<4>(&[1]);
+        let mul12_out1 = split2_out1.clone().mul(unsqueeze5_out1.clone());
+        let mul13_out1 = split2_out2.clone().mul(unsqueeze6_out1.clone());
         let sub2_out1 = mul12_out1.sub(mul13_out1);
-        let mul14_out1 = split2_out2.mul(unsqueeze4_out1);
-        let mul15_out1 = split2_out1.mul(unsqueeze5_out1);
+        let mul14_out1 = split2_out2.mul(unsqueeze5_out1);
+        let mul15_out1 = split2_out1.mul(unsqueeze6_out1);
         let add4_out1 = mul14_out1.add(mul15_out1);
-        let concat2_out1 = burn::tensor::Tensor::cat([sub2_out1, add4_out1].into(), 3);
-        let unsqueeze6_out1: Tensor<5> = concat2_out1.clone().unsqueeze_dims::<5>(&[2]);
-        let unsqueeze7_out1 = [squeeze1_out1 as i64];
-        let constant95_out1: [i64; 1] = [1i64];
-        let constant96_out1: [i64; 1] = [4i64];
-        let constant97_out1: [i64; 1] = [2i64];
-        let constant98_out1: [i64; 1] = [128i64];
-        let concat3_out1: [i64; 5usize] = [
-            &constant95_out1[..],
-            &constant96_out1[..],
-            &constant97_out1[..],
-            &unsqueeze7_out1[..],
-            &constant98_out1[..],
-        ]
-            .concat()
-            .try_into()
-            .unwrap();
-        let expand1_out1 = {
-            let onnx_shape: [i64; 5usize] = concat3_out1;
-            let input_dims = unsqueeze6_out1.dims();
-            let mut shape = onnx_shape;
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..5usize {
-                let dim_offset = i;
-                if shape[dim_offset] == 1 && input_dims[i] > 1 {
-                    shape[dim_offset] = input_dims[i] as i64;
-                }
-            }
-            unsqueeze6_out1.expand(shape)
-        };
-        let reshape4_out1 = expand1_out1.reshape([1, 8, -1, 128]);
-        let unsqueeze8_out1: Tensor<5> = transpose3_out1
-            .clone()
-            .unsqueeze_dims::<5>(&[2]);
-        let unsqueeze9_out1 = [squeeze1_out1 as i64];
-        let constant101_out1: [i64; 1] = [1i64];
-        let constant102_out1: [i64; 1] = [4i64];
-        let constant103_out1: [i64; 1] = [2i64];
-        let constant104_out1: [i64; 1] = [128i64];
-        let concat4_out1: [i64; 5usize] = [
+        let concat5_out1 = burn::tensor::Tensor::cat([sub2_out1, add4_out1].into(), 3);
+        let unsqueeze7_out1: Tensor<5> = concat5_out1.clone().unsqueeze_dims::<5>(&[2]);
+        let unsqueeze8_out1 = [squeeze1_out1 as i64];
+        let constant100_out1: [i64; 1] = [4i64];
+        let constant101_out1: [i64; 1] = [2i64];
+        let constant102_out1: [i64; 1] = [128i64];
+        let concat6_out1: [i64; 5usize] = [
+            &shape3_out1[..],
+            &constant100_out1[..],
             &constant101_out1[..],
+            &unsqueeze8_out1[..],
             &constant102_out1[..],
-            &constant103_out1[..],
-            &unsqueeze9_out1[..],
-            &constant104_out1[..],
         ]
             .concat()
             .try_into()
             .unwrap();
         let expand2_out1 = {
-            let onnx_shape: [i64; 5usize] = concat4_out1;
-            let input_dims = unsqueeze8_out1.dims();
+            let onnx_shape: [i64; 5usize] = concat6_out1;
+            let input_dims = unsqueeze7_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
             for i in 0..5usize {
@@ -282,11 +442,62 @@ impl Submodule1 {
                     shape[dim_offset] = input_dims[i] as i64;
                 }
             }
-            unsqueeze8_out1.expand(shape)
+            unsqueeze7_out1.expand(shape)
         };
-        let reshape5_out1 = expand2_out1.reshape([1, 8, -1, 128]);
+        let constant103_out1: [i64; 1] = [8i64];
+        let constant104_out1: [i64; 1] = [128i64];
+        let concat7_out1: [i64; 4usize] = [
+            &shape3_out1[..],
+            &constant103_out1[..],
+            &unsqueeze8_out1[..],
+            &constant104_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let reshape4_out1 = expand2_out1.reshape(concat7_out1);
+        let unsqueeze9_out1: Tensor<5> = transpose3_out1.unsqueeze_dims::<5>(&[2]);
+        let unsqueeze10_out1 = [squeeze1_out1 as i64];
+        let constant106_out1: [i64; 1] = [4i64];
+        let constant107_out1: [i64; 1] = [2i64];
+        let constant108_out1: [i64; 1] = [128i64];
+        let concat8_out1: [i64; 5usize] = [
+            &shape3_out1[..],
+            &constant106_out1[..],
+            &constant107_out1[..],
+            &unsqueeze10_out1[..],
+            &constant108_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let expand3_out1 = {
+            let onnx_shape: [i64; 5usize] = concat8_out1;
+            let input_dims = unsqueeze9_out1.dims();
+            let mut shape = onnx_shape;
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..5usize {
+                let dim_offset = i;
+                if shape[dim_offset] == 1 && input_dims[i] > 1 {
+                    shape[dim_offset] = input_dims[i] as i64;
+                }
+            }
+            unsqueeze9_out1.expand(shape)
+        };
+        let constant109_out1: [i64; 1] = [8i64];
+        let constant110_out1: [i64; 1] = [128i64];
+        let concat9_out1: [i64; 4usize] = [
+            &shape3_out1[..],
+            &constant109_out1[..],
+            &unsqueeze10_out1[..],
+            &constant110_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let reshape5_out1 = expand3_out1.reshape(concat9_out1);
         let (attention1_out1,) = {
-            let q = concat1_out1;
+            let q = concat4_out1;
             let k = reshape4_out1;
             let v = reshape5_out1;
             let hide = {
@@ -321,91 +532,99 @@ impl Submodule1 {
             (attention1_out1,)
         };
         let transpose4_out1 = attention1_out1.permute([0, 2, 1, 3]);
-        let reshape6_out1 = transpose4_out1.reshape([1, -1, 1024]);
+        let constant111_out1: [i64; 1] = [1024i64];
+        let concat10_out1: [i64; 3usize] = [
+            &shape3_out1[..],
+            &shape1_out1[..],
+            &constant111_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let reshape6_out1 = transpose4_out1.reshape(concat10_out1);
         let linear4_out1 = self.linear4.forward(reshape6_out1);
         let add5_out1 = gather1_out1.add(linear4_out1);
+        let constant112_out1 = self.constant112.val();
+        let pow4_out1 = add5_out1
+            .clone()
+            .powf((constant112_out1).unsqueeze_dims(&[0isize, 1isize]));
+        let reducemean4_out1 = { pow4_out1.mean_dim(2usize) };
+        let sqrt4_out1 = reducemean4_out1.sqrt();
+        let reciprocal4_out1 = sqrt4_out1.recip();
+        let mul16_out1 = add5_out1.clone().mul(reciprocal4_out1);
+        let constant6_out1 = self.constant6.val();
+        let mul17_out1 = (constant6_out1)
+            .unsqueeze_dims(&[0isize, 1isize])
+            .mul(mul16_out1);
+        let linear5_out1 = self.linear5.forward(mul17_out1);
+        let reshape7_out1 = linear5_out1.reshape(concat2_out1);
+        let transpose5_out1 = reshape7_out1.permute([0, 2, 1, 3]);
+        let constant114_out1 = self.constant114.val();
+        let pow5_out1 = transpose5_out1
+            .clone()
+            .powf((constant114_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+        let reducemean5_out1 = { pow5_out1.mean_dim(3usize) };
+        let sqrt5_out1 = reducemean5_out1.sqrt();
+        let reciprocal5_out1 = sqrt5_out1.recip();
+        let mul18_out1 = transpose5_out1.mul(reciprocal5_out1);
+        let constant3_out1 = self.constant3.val();
+        let mul19_out1 = (constant3_out1)
+            .unsqueeze_dims(&[0isize, 1isize, 2isize])
+            .mul(mul18_out1);
+        let linear6_out1 = self.linear6.forward(encoder_hidden_states);
+        let constant116_out1: [i64; 1] = [8i64];
+        let constant117_out1: [i64; 1] = [128i64];
+        let concat11_out1: [i64; 4usize] = [
+            &shape3_out1[..],
+            &shape2_out1[..],
+            &constant116_out1[..],
+            &constant117_out1[..],
+        ]
+            .concat()
+            .try_into()
+            .unwrap();
+        let reshape8_out1 = linear6_out1.reshape(concat11_out1);
+        let transpose6_out1 = reshape8_out1.permute([0, 2, 1, 3]);
         (
+            transpose6_out1,
+            concat11_out1,
+            mul19_out1,
+            concat10_out1,
             add5_out1,
-            cos1_out1,
-            sin1_out1,
-            concat3_out1,
-            constant30_out1,
-            concat2_out1,
-            transpose3_out1,
+            concat6_out1,
+            concat7_out1,
+            concat5_out1,
         )
     }
 }
 #[derive(Module, Debug)]
-pub struct Submodule2 {
-    constant107: burn::module::Param<Tensor<1>>,
-    constant6: burn::module::Param<Tensor<1>>,
-    linear5: Linear,
-    constant110: burn::module::Param<Tensor<1>>,
-    constant3: burn::module::Param<Tensor<1>>,
-    linear6: Linear,
-    constant113: burn::module::Param<Tensor<1>>,
+pub struct Submodule3 {
+    constant118: burn::module::Param<Tensor<1>>,
     constant4: burn::module::Param<Tensor<1>>,
     linear7: Linear,
     linear8: Linear,
-    constant117: burn::module::Param<Tensor<1>>,
+    constant120: burn::module::Param<Tensor<1>>,
     constant7: burn::module::Param<Tensor<1>>,
     linear9: Linear,
     linear10: Linear,
     linear11: Linear,
-    constant119: burn::module::Param<Tensor<1>>,
+    constant122: burn::module::Param<Tensor<1>>,
     constant12: burn::module::Param<Tensor<1>>,
     linear12: Linear,
+    constant124: burn::module::Param<Tensor<1>>,
+    constant8: burn::module::Param<Tensor<1>>,
+    linear13: Linear,
+    constant126: burn::module::Param<Tensor<1>>,
+    constant9: burn::module::Param<Tensor<1>>,
+    linear14: Linear,
+    linear15: Linear,
     #[module(skip)]
     device: Device,
 }
-impl Submodule2 {
+impl Submodule3 {
     #[allow(unused_variables)]
     pub fn new(device: &Device) -> Self {
-        let constant107: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant6: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([1024], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [1024].into(),
-        );
-        let linear5 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant110: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant3: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([128], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [128].into(),
-        );
-        let linear6 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant113: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant118: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -428,7 +647,7 @@ impl Submodule2 {
         );
         let linear7 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
         let linear8 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant117: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant120: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -452,7 +671,7 @@ impl Submodule2 {
         let linear9 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
         let linear10 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
         let linear11 = LinearConfig::new(3072, 1024).with_bias(false).init(device);
-        let constant119: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant122: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -474,157 +693,7 @@ impl Submodule2 {
             [1024].into(),
         );
         let linear12 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        Self {
-            constant107,
-            constant6,
-            linear5,
-            constant110,
-            constant3,
-            linear6,
-            constant113,
-            constant4,
-            linear7,
-            linear8,
-            constant117,
-            constant7,
-            linear9,
-            linear10,
-            linear11,
-            constant119,
-            constant12,
-            linear12,
-            device: device.clone(),
-        }
-    }
-    #[allow(clippy::let_and_return, clippy::approx_constant)]
-    pub fn forward(
-        &self,
-        add5_out1: Tensor<3>,
-        encoder_hidden_states: Tensor<3>,
-    ) -> (Tensor<4>, Tensor<3>, Tensor<3>, Tensor<4>, Tensor<4>) {
-        let constant107_out1 = self.constant107.val();
-        let pow4_out1 = add5_out1
-            .clone()
-            .powf((constant107_out1).unsqueeze_dims(&[0isize, 1isize]));
-        let reducemean4_out1 = { pow4_out1.mean_dim(2usize) };
-        let sqrt4_out1 = reducemean4_out1.sqrt();
-        let reciprocal4_out1 = sqrt4_out1.recip();
-        let mul16_out1 = add5_out1.clone().mul(reciprocal4_out1);
-        let constant6_out1 = self.constant6.val();
-        let mul17_out1 = (constant6_out1)
-            .unsqueeze_dims(&[0isize, 1isize])
-            .mul(mul16_out1);
-        let linear5_out1 = self.linear5.forward(mul17_out1);
-        let reshape7_out1 = linear5_out1.reshape([1, -1, 8, 128]);
-        let transpose5_out1 = reshape7_out1.permute([0, 2, 1, 3]);
-        let constant110_out1 = self.constant110.val();
-        let pow5_out1 = transpose5_out1
-            .clone()
-            .powf((constant110_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
-        let reducemean5_out1 = { pow5_out1.mean_dim(3usize) };
-        let sqrt5_out1 = reducemean5_out1.sqrt();
-        let reciprocal5_out1 = sqrt5_out1.recip();
-        let mul18_out1 = transpose5_out1.mul(reciprocal5_out1);
-        let constant3_out1 = self.constant3.val();
-        let mul19_out1 = (constant3_out1)
-            .unsqueeze_dims(&[0isize, 1isize, 2isize])
-            .mul(mul18_out1);
-        let linear6_out1 = self.linear6.forward(encoder_hidden_states.clone());
-        let reshape8_out1 = linear6_out1.reshape([1, -1, 8, 128]);
-        let transpose6_out1 = reshape8_out1.permute([0, 2, 1, 3]);
-        let constant113_out1 = self.constant113.val();
-        let pow6_out1 = transpose6_out1
-            .clone()
-            .powf((constant113_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
-        let reducemean6_out1 = { pow6_out1.mean_dim(3usize) };
-        let sqrt6_out1 = reducemean6_out1.sqrt();
-        let reciprocal6_out1 = sqrt6_out1.recip();
-        let mul20_out1 = transpose6_out1.mul(reciprocal6_out1);
-        let constant4_out1 = self.constant4.val();
-        let mul21_out1 = (constant4_out1)
-            .unsqueeze_dims(&[0isize, 1isize, 2isize])
-            .mul(mul20_out1);
-        let linear7_out1 = self.linear7.forward(encoder_hidden_states);
-        let reshape9_out1 = linear7_out1.reshape([1, -1, 8, 128]);
-        let transpose7_out1 = reshape9_out1.permute([0, 2, 1, 3]);
-        let (attention2_out1,) = {
-            let q = mul19_out1;
-            let k = mul21_out1.clone();
-            let v = transpose7_out1.clone();
-            let attention2_out1 = burn::tensor::module::attention(
-                q,
-                k,
-                v,
-                None,
-                None,
-                burn::tensor::ops::AttentionModuleOptions {
-                    scale: Some(0.0883883461356163f64),
-                    softcap: None,
-                    is_causal: false,
-                },
-            );
-            (attention2_out1,)
-        };
-        let transpose8_out1 = attention2_out1.permute([0, 2, 1, 3]);
-        let reshape10_out1 = transpose8_out1.reshape([1, -1, 1024]);
-        let linear8_out1 = self.linear8.forward(reshape10_out1);
-        let add6_out1 = add5_out1.add(linear8_out1);
-        let constant117_out1 = self.constant117.val();
-        let pow7_out1 = add6_out1
-            .clone()
-            .powf((constant117_out1).unsqueeze_dims(&[0isize, 1isize]));
-        let reducemean7_out1 = { pow7_out1.mean_dim(2usize) };
-        let sqrt7_out1 = reducemean7_out1.sqrt();
-        let reciprocal7_out1 = sqrt7_out1.recip();
-        let mul22_out1 = add6_out1.clone().mul(reciprocal7_out1);
-        let constant7_out1 = self.constant7.val();
-        let mul23_out1 = (constant7_out1)
-            .unsqueeze_dims(&[0isize, 1isize])
-            .mul(mul22_out1);
-        let linear9_out1 = self.linear9.forward(mul23_out1.clone());
-        let sigmoid1_out1 = burn::tensor::activation::sigmoid(linear9_out1.clone());
-        let mul24_out1 = linear9_out1.mul(sigmoid1_out1);
-        let linear10_out1 = self.linear10.forward(mul23_out1);
-        let mul25_out1 = mul24_out1.mul(linear10_out1);
-        let linear11_out1 = self.linear11.forward(mul25_out1);
-        let add7_out1 = add6_out1.add(linear11_out1);
-        let constant119_out1 = self.constant119.val();
-        let pow8_out1 = add7_out1
-            .clone()
-            .powf((constant119_out1).unsqueeze_dims(&[0isize, 1isize]));
-        let reducemean8_out1 = { pow8_out1.mean_dim(2usize) };
-        let sqrt8_out1 = reducemean8_out1.sqrt();
-        let reciprocal8_out1 = sqrt8_out1.recip();
-        let mul26_out1 = add7_out1.clone().mul(reciprocal8_out1);
-        let constant12_out1 = self.constant12.val();
-        let mul27_out1 = (constant12_out1)
-            .unsqueeze_dims(&[0isize, 1isize])
-            .mul(mul26_out1);
-        let linear12_out1 = self.linear12.forward(mul27_out1.clone());
-        let reshape11_out1 = linear12_out1.reshape([1, -1, 8, 128]);
-        let transpose9_out1 = reshape11_out1.permute([0, 2, 1, 3]);
-        (transpose9_out1, mul27_out1, add7_out1, mul21_out1, transpose7_out1)
-    }
-}
-#[derive(Module, Debug)]
-pub struct Submodule3 {
-    constant122: burn::module::Param<Tensor<1>>,
-    constant8: burn::module::Param<Tensor<1>>,
-    linear13: Linear,
-    constant125: burn::module::Param<Tensor<1>>,
-    constant9: burn::module::Param<Tensor<1>>,
-    linear14: Linear,
-    linear15: Linear,
-    constant139: burn::module::Param<Tensor<1>>,
-    constant13: burn::module::Param<Tensor<1>>,
-    linear16: Linear,
-    #[module(skip)]
-    device: Device,
-}
-impl Submodule3 {
-    #[allow(unused_variables)]
-    pub fn new(device: &Device) -> Self {
-        let constant122: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant124: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -646,7 +715,7 @@ impl Submodule3 {
             [128].into(),
         );
         let linear13 = LinearConfig::new(1024, 512).with_bias(false).init(device);
-        let constant125: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant126: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -669,56 +738,127 @@ impl Submodule3 {
         );
         let linear14 = LinearConfig::new(1024, 512).with_bias(false).init(device);
         let linear15 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant139: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant13: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([1024], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [1024].into(),
-        );
-        let linear16 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
         Self {
+            constant118,
+            constant4,
+            linear7,
+            linear8,
+            constant120,
+            constant7,
+            linear9,
+            linear10,
+            linear11,
             constant122,
+            constant12,
+            linear12,
+            constant124,
             constant8,
             linear13,
-            constant125,
+            constant126,
             constant9,
             linear14,
             linear15,
-            constant139,
-            constant13,
-            linear16,
             device: device.clone(),
         }
     }
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        transpose9_out1: Tensor<4>,
-        mul27_out1: Tensor<3>,
+        transpose6_out1: Tensor<4>,
+        encoder_hidden_states: Tensor<3>,
+        concat11_out1: [i64; 4],
+        mul19_out1: Tensor<4>,
+        expand1_out1: Tensor<4, Bool>,
+        concat10_out1: [i64; 3],
+        add5_out1: Tensor<3>,
+        concat2_out1: [i64; 4],
+        concat3_out1: [i64; 4],
         cos1_out1: Tensor<3>,
         sin1_out1: Tensor<3>,
-        concat3_out1: [i64; 5],
-        add7_out1: Tensor<3>,
-    ) -> (Tensor<4>, Tensor<3>, Tensor<4>, Tensor<4>) {
+        concat6_out1: [i64; 5],
+        concat7_out1: [i64; 4],
+    ) -> (Tensor<3>, Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>) {
+        let constant118_out1 = self.constant118.val();
+        let pow6_out1 = transpose6_out1
+            .clone()
+            .powf((constant118_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+        let reducemean6_out1 = { pow6_out1.mean_dim(3usize) };
+        let sqrt6_out1 = reducemean6_out1.sqrt();
+        let reciprocal6_out1 = sqrt6_out1.recip();
+        let mul20_out1 = transpose6_out1.mul(reciprocal6_out1);
+        let constant4_out1 = self.constant4.val();
+        let mul21_out1 = (constant4_out1)
+            .unsqueeze_dims(&[0isize, 1isize, 2isize])
+            .mul(mul20_out1);
+        let linear7_out1 = self.linear7.forward(encoder_hidden_states);
+        let reshape9_out1 = linear7_out1.reshape(concat11_out1);
+        let transpose7_out1 = reshape9_out1.permute([0, 2, 1, 3]);
+        let (attention2_out1,) = {
+            let q = mul19_out1;
+            let k = mul21_out1.clone();
+            let v = transpose7_out1.clone();
+            let hide = expand1_out1.bool_not();
+            let hidden_rows = hide.clone().all_dim(3);
+            let attention2_out1 = burn::tensor::module::attention(
+                q,
+                k,
+                v,
+                Some(hide),
+                None,
+                burn::tensor::ops::AttentionModuleOptions {
+                    scale: Some(0.0883883461356163f64),
+                    softcap: None,
+                    is_causal: false,
+                },
+            );
+            let attention2_out1 = {
+                let dims = attention2_out1.dims();
+                attention2_out1.mask_fill(hidden_rows.expand(dims), 0.0)
+            };
+            (attention2_out1,)
+        };
+        let transpose8_out1 = attention2_out1.permute([0, 2, 1, 3]);
+        let reshape10_out1 = transpose8_out1.reshape(concat10_out1);
+        let linear8_out1 = self.linear8.forward(reshape10_out1);
+        let add6_out1 = add5_out1.add(linear8_out1);
+        let constant120_out1 = self.constant120.val();
+        let pow7_out1 = add6_out1
+            .clone()
+            .powf((constant120_out1).unsqueeze_dims(&[0isize, 1isize]));
+        let reducemean7_out1 = { pow7_out1.mean_dim(2usize) };
+        let sqrt7_out1 = reducemean7_out1.sqrt();
+        let reciprocal7_out1 = sqrt7_out1.recip();
+        let mul22_out1 = add6_out1.clone().mul(reciprocal7_out1);
+        let constant7_out1 = self.constant7.val();
+        let mul23_out1 = (constant7_out1)
+            .unsqueeze_dims(&[0isize, 1isize])
+            .mul(mul22_out1);
+        let linear9_out1 = self.linear9.forward(mul23_out1.clone());
+        let sigmoid1_out1 = burn::tensor::activation::sigmoid(linear9_out1.clone());
+        let mul24_out1 = linear9_out1.mul(sigmoid1_out1);
+        let linear10_out1 = self.linear10.forward(mul23_out1);
+        let mul25_out1 = mul24_out1.mul(linear10_out1);
+        let linear11_out1 = self.linear11.forward(mul25_out1);
+        let add7_out1 = add6_out1.add(linear11_out1);
         let constant122_out1 = self.constant122.val();
+        let pow8_out1 = add7_out1
+            .clone()
+            .powf((constant122_out1).unsqueeze_dims(&[0isize, 1isize]));
+        let reducemean8_out1 = { pow8_out1.mean_dim(2usize) };
+        let sqrt8_out1 = reducemean8_out1.sqrt();
+        let reciprocal8_out1 = sqrt8_out1.recip();
+        let mul26_out1 = add7_out1.clone().mul(reciprocal8_out1);
+        let constant12_out1 = self.constant12.val();
+        let mul27_out1 = (constant12_out1)
+            .unsqueeze_dims(&[0isize, 1isize])
+            .mul(mul26_out1);
+        let linear12_out1 = self.linear12.forward(mul27_out1.clone());
+        let reshape11_out1 = linear12_out1.reshape(concat2_out1);
+        let transpose9_out1 = reshape11_out1.permute([0, 2, 1, 3]);
+        let constant124_out1 = self.constant124.val();
         let pow9_out1 = transpose9_out1
             .clone()
-            .powf((constant122_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant124_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean9_out1 = { pow9_out1.mean_dim(3usize) };
         let sqrt9_out1 = reducemean9_out1.sqrt();
         let reciprocal9_out1 = sqrt9_out1.recip();
@@ -728,12 +868,12 @@ impl Submodule3 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul28_out1);
         let linear13_out1 = self.linear13.forward(mul27_out1.clone());
-        let reshape12_out1 = linear13_out1.reshape([1, -1, 4, 128]);
+        let reshape12_out1 = linear13_out1.reshape(concat3_out1);
         let transpose10_out1 = reshape12_out1.permute([0, 2, 1, 3]);
-        let constant125_out1 = self.constant125.val();
+        let constant126_out1 = self.constant126.val();
         let pow10_out1 = transpose10_out1
             .clone()
-            .powf((constant125_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant126_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean10_out1 = { pow10_out1.mean_dim(3usize) };
         let sqrt10_out1 = reducemean10_out1.sqrt();
         let reciprocal10_out1 = sqrt10_out1.recip();
@@ -743,50 +883,35 @@ impl Submodule3 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul30_out1);
         let linear14_out1 = self.linear14.forward(mul27_out1);
-        let reshape13_out1 = linear14_out1.reshape([1, -1, 4, 128]);
+        let reshape13_out1 = linear14_out1.reshape(concat3_out1);
         let transpose11_out1 = reshape13_out1.permute([0, 2, 1, 3]);
         let split_tensors = mul29_out1.split_with_sizes([64, 64].into(), 3);
         let [split3_out1, split3_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze10_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let unsqueeze11_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let mul32_out1 = split3_out1.clone().mul(unsqueeze10_out1.clone());
-        let mul33_out1 = split3_out2.clone().mul(unsqueeze11_out1.clone());
+        let unsqueeze11_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let unsqueeze12_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let mul32_out1 = split3_out1.clone().mul(unsqueeze11_out1.clone());
+        let mul33_out1 = split3_out2.clone().mul(unsqueeze12_out1.clone());
         let sub3_out1 = mul32_out1.sub(mul33_out1);
-        let mul34_out1 = split3_out2.mul(unsqueeze10_out1);
-        let mul35_out1 = split3_out1.mul(unsqueeze11_out1);
+        let mul34_out1 = split3_out2.mul(unsqueeze11_out1);
+        let mul35_out1 = split3_out1.mul(unsqueeze12_out1);
         let add8_out1 = mul34_out1.add(mul35_out1);
-        let concat5_out1 = burn::tensor::Tensor::cat([sub3_out1, add8_out1].into(), 3);
+        let concat12_out1 = burn::tensor::Tensor::cat([sub3_out1, add8_out1].into(), 3);
         let split_tensors = mul31_out1.split_with_sizes([64, 64].into(), 3);
         let [split4_out1, split4_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze12_out1: Tensor<4> = cos1_out1.unsqueeze_dims::<4>(&[1]);
-        let unsqueeze13_out1: Tensor<4> = sin1_out1.unsqueeze_dims::<4>(&[1]);
-        let mul36_out1 = split4_out1.clone().mul(unsqueeze12_out1.clone());
-        let mul37_out1 = split4_out2.clone().mul(unsqueeze13_out1.clone());
+        let unsqueeze13_out1: Tensor<4> = cos1_out1.unsqueeze_dims::<4>(&[1]);
+        let unsqueeze14_out1: Tensor<4> = sin1_out1.unsqueeze_dims::<4>(&[1]);
+        let mul36_out1 = split4_out1.clone().mul(unsqueeze13_out1.clone());
+        let mul37_out1 = split4_out2.clone().mul(unsqueeze14_out1.clone());
         let sub4_out1 = mul36_out1.sub(mul37_out1);
-        let mul38_out1 = split4_out2.mul(unsqueeze12_out1);
-        let mul39_out1 = split4_out1.mul(unsqueeze13_out1);
+        let mul38_out1 = split4_out2.mul(unsqueeze13_out1);
+        let mul39_out1 = split4_out1.mul(unsqueeze14_out1);
         let add9_out1 = mul38_out1.add(mul39_out1);
-        let concat6_out1 = burn::tensor::Tensor::cat([sub4_out1, add9_out1].into(), 3);
-        let unsqueeze14_out1: Tensor<5> = concat6_out1.clone().unsqueeze_dims::<5>(&[2]);
-        let expand3_out1 = {
-            let onnx_shape: [i64; 5usize] = concat3_out1;
-            let input_dims = unsqueeze14_out1.dims();
-            let mut shape = onnx_shape;
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..5usize {
-                let dim_offset = i;
-                if shape[dim_offset] == 1 && input_dims[i] > 1 {
-                    shape[dim_offset] = input_dims[i] as i64;
-                }
-            }
-            unsqueeze14_out1.expand(shape)
-        };
-        let reshape14_out1 = expand3_out1.reshape([1, 8, -1, 128]);
-        let unsqueeze15_out1: Tensor<5> = transpose11_out1
+        let concat13_out1 = burn::tensor::Tensor::cat([sub4_out1, add9_out1].into(), 3);
+        let unsqueeze15_out1: Tensor<5> = concat13_out1
             .clone()
             .unsqueeze_dims::<5>(&[2]);
         let expand4_out1 = {
-            let onnx_shape: [i64; 5usize] = concat3_out1;
+            let onnx_shape: [i64; 5usize] = concat6_out1;
             let input_dims = unsqueeze15_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
@@ -798,9 +923,26 @@ impl Submodule3 {
             }
             unsqueeze15_out1.expand(shape)
         };
-        let reshape15_out1 = expand4_out1.reshape([1, 8, -1, 128]);
+        let reshape14_out1 = expand4_out1.reshape(concat7_out1);
+        let unsqueeze16_out1: Tensor<5> = transpose11_out1
+            .clone()
+            .unsqueeze_dims::<5>(&[2]);
+        let expand5_out1 = {
+            let onnx_shape: [i64; 5usize] = concat6_out1;
+            let input_dims = unsqueeze16_out1.dims();
+            let mut shape = onnx_shape;
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..5usize {
+                let dim_offset = i;
+                if shape[dim_offset] == 1 && input_dims[i] > 1 {
+                    shape[dim_offset] = input_dims[i] as i64;
+                }
+            }
+            unsqueeze16_out1.expand(shape)
+        };
+        let reshape15_out1 = expand5_out1.reshape(concat7_out1);
         let (attention3_out1,) = {
-            let q = concat5_out1;
+            let q = concat12_out1;
             let k = reshape14_out1;
             let v = reshape15_out1;
             let hide = {
@@ -835,58 +977,93 @@ impl Submodule3 {
             (attention3_out1,)
         };
         let transpose12_out1 = attention3_out1.permute([0, 2, 1, 3]);
-        let reshape16_out1 = transpose12_out1.reshape([1, -1, 1024]);
+        let reshape16_out1 = transpose12_out1.reshape(concat10_out1);
         let linear15_out1 = self.linear15.forward(reshape16_out1);
         let add10_out1 = add7_out1.add(linear15_out1);
-        let constant139_out1 = self.constant139.val();
-        let pow11_out1 = add10_out1
-            .clone()
-            .powf((constant139_out1).unsqueeze_dims(&[0isize, 1isize]));
-        let reducemean11_out1 = { pow11_out1.mean_dim(2usize) };
-        let sqrt11_out1 = reducemean11_out1.sqrt();
-        let reciprocal11_out1 = sqrt11_out1.recip();
-        let mul40_out1 = add10_out1.clone().mul(reciprocal11_out1);
-        let constant13_out1 = self.constant13.val();
-        let mul41_out1 = (constant13_out1)
-            .unsqueeze_dims(&[0isize, 1isize])
-            .mul(mul40_out1);
-        let linear16_out1 = self.linear16.forward(mul41_out1);
-        let reshape17_out1 = linear16_out1.reshape([1, -1, 8, 128]);
-        let transpose13_out1 = reshape17_out1.permute([0, 2, 1, 3]);
-        (transpose13_out1, add10_out1, concat6_out1, transpose11_out1)
+        (add10_out1, mul21_out1, transpose7_out1, concat13_out1, transpose11_out1)
     }
 }
 #[derive(Module, Debug)]
 pub struct Submodule4 {
-    constant142: burn::module::Param<Tensor<1>>,
+    constant136: burn::module::Param<Tensor<1>>,
+    constant13: burn::module::Param<Tensor<1>>,
+    linear16: Linear,
+    constant138: burn::module::Param<Tensor<1>>,
     constant10: burn::module::Param<Tensor<1>>,
     linear17: Linear,
-    constant145: burn::module::Param<Tensor<1>>,
+    constant140: burn::module::Param<Tensor<1>>,
     constant11: burn::module::Param<Tensor<1>>,
     linear18: Linear,
     linear19: Linear,
-    constant149: burn::module::Param<Tensor<1>>,
+    constant142: burn::module::Param<Tensor<1>>,
     constant14: burn::module::Param<Tensor<1>>,
     linear20: Linear,
     linear21: Linear,
     linear22: Linear,
-    constant151: burn::module::Param<Tensor<1>>,
+    constant144: burn::module::Param<Tensor<1>>,
     constant19: burn::module::Param<Tensor<1>>,
     linear23: Linear,
-    constant154: burn::module::Param<Tensor<1>>,
+    constant146: burn::module::Param<Tensor<1>>,
     constant15: burn::module::Param<Tensor<1>>,
     linear24: Linear,
-    constant157: burn::module::Param<Tensor<1>>,
+    constant148: burn::module::Param<Tensor<1>>,
     constant16: burn::module::Param<Tensor<1>>,
     linear25: Linear,
     linear26: Linear,
+    constant158: burn::module::Param<Tensor<1>>,
+    constant20: burn::module::Param<Tensor<1>>,
+    linear27: Linear,
+    constant160: burn::module::Param<Tensor<1>>,
+    constant17: burn::module::Param<Tensor<1>>,
+    linear28: Linear,
+    constant162: burn::module::Param<Tensor<1>>,
+    constant18: burn::module::Param<Tensor<1>>,
+    linear29: Linear,
+    linear30: Linear,
+    constant164: burn::module::Param<Tensor<1>>,
+    constant21: burn::module::Param<Tensor<1>>,
+    linear31: Linear,
+    linear32: Linear,
+    linear33: Linear,
+    constant166: burn::module::Param<Tensor<1>>,
+    constant26: burn::module::Param<Tensor<1>>,
+    linear34: Linear,
+    constant168: burn::module::Param<Tensor<1>>,
+    constant22: burn::module::Param<Tensor<1>>,
+    linear35: Linear,
+    constant170: burn::module::Param<Tensor<1>>,
+    constant23: burn::module::Param<Tensor<1>>,
+    linear36: Linear,
+    linear37: Linear,
     #[module(skip)]
     device: Device,
 }
 impl Submodule4 {
     #[allow(unused_variables)]
     pub fn new(device: &Device) -> Self {
-        let constant142: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant136: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant13: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([1024], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [1024].into(),
+        );
+        let linear16 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant138: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -908,7 +1085,7 @@ impl Submodule4 {
             [128].into(),
         );
         let linear17 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant145: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant140: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -931,7 +1108,7 @@ impl Submodule4 {
         );
         let linear18 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
         let linear19 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant149: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant142: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -955,7 +1132,7 @@ impl Submodule4 {
         let linear20 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
         let linear21 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
         let linear22 = LinearConfig::new(3072, 1024).with_bias(false).init(device);
-        let constant151: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant144: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -977,7 +1154,7 @@ impl Submodule4 {
             [1024].into(),
         );
         let linear23 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant154: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant146: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -999,7 +1176,7 @@ impl Submodule4 {
             [128].into(),
         );
         let linear24 = LinearConfig::new(1024, 512).with_bias(false).init(device);
-        let constant157: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant148: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -1022,46 +1199,262 @@ impl Submodule4 {
         );
         let linear25 = LinearConfig::new(1024, 512).with_bias(false).init(device);
         let linear26 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant158: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant20: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([1024], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [1024].into(),
+        );
+        let linear27 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant160: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant17: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([128], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [128].into(),
+        );
+        let linear28 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant162: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant18: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([128], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [128].into(),
+        );
+        let linear29 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let linear30 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant164: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant21: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([1024], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [1024].into(),
+        );
+        let linear31 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
+        let linear32 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
+        let linear33 = LinearConfig::new(3072, 1024).with_bias(false).init(device);
+        let constant166: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant26: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([1024], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [1024].into(),
+        );
+        let linear34 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
+        let constant168: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant22: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([128], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [128].into(),
+        );
+        let linear35 = LinearConfig::new(1024, 512).with_bias(false).init(device);
+        let constant170: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::from_data(
+                burn::tensor::TensorData::from([2f64]),
+                (device, burn::tensor::DType::F32),
+            ),
+            device.clone(),
+            false,
+            [1].into(),
+        );
+        let constant23: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+            burn::module::ParamId::new(),
+            move |device, _require_grad| Tensor::<
+                1,
+            >::zeros([128], (device, burn::tensor::DType::F32)),
+            device.clone(),
+            false,
+            [128].into(),
+        );
+        let linear36 = LinearConfig::new(1024, 512).with_bias(false).init(device);
+        let linear37 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
         Self {
-            constant142,
+            constant136,
+            constant13,
+            linear16,
+            constant138,
             constant10,
             linear17,
-            constant145,
+            constant140,
             constant11,
             linear18,
             linear19,
-            constant149,
+            constant142,
             constant14,
             linear20,
             linear21,
             linear22,
-            constant151,
+            constant144,
             constant19,
             linear23,
-            constant154,
+            constant146,
             constant15,
             linear24,
-            constant157,
+            constant148,
             constant16,
             linear25,
             linear26,
+            constant158,
+            constant20,
+            linear27,
+            constant160,
+            constant17,
+            linear28,
+            constant162,
+            constant18,
+            linear29,
+            linear30,
+            constant164,
+            constant21,
+            linear31,
+            linear32,
+            linear33,
+            constant166,
+            constant26,
+            linear34,
+            constant168,
+            constant22,
+            linear35,
+            constant170,
+            constant23,
+            linear36,
+            linear37,
             device: device.clone(),
         }
     }
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        transpose13_out1: Tensor<4>,
-        encoder_hidden_states: Tensor<3>,
         add10_out1: Tensor<3>,
+        concat2_out1: [i64; 4],
+        encoder_hidden_states: Tensor<3>,
+        concat11_out1: [i64; 4],
+        expand1_out1: Tensor<4, Bool>,
+        concat10_out1: [i64; 3],
+        concat3_out1: [i64; 4],
         cos1_out1: Tensor<3>,
         sin1_out1: Tensor<3>,
-        concat3_out1: [i64; 5],
-    ) -> (Tensor<3>, Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>) {
-        let constant142_out1 = self.constant142.val();
+        concat6_out1: [i64; 5],
+        concat7_out1: [i64; 4],
+    ) -> (
+        Tensor<3>,
+        Tensor<4>,
+        Tensor<4>,
+        Tensor<4>,
+        Tensor<4>,
+        Tensor<4>,
+        Tensor<4>,
+        Tensor<4>,
+        Tensor<4>,
+    ) {
+        let constant136_out1 = self.constant136.val();
+        let pow11_out1 = add10_out1
+            .clone()
+            .powf((constant136_out1).unsqueeze_dims(&[0isize, 1isize]));
+        let reducemean11_out1 = { pow11_out1.mean_dim(2usize) };
+        let sqrt11_out1 = reducemean11_out1.sqrt();
+        let reciprocal11_out1 = sqrt11_out1.recip();
+        let mul40_out1 = add10_out1.clone().mul(reciprocal11_out1);
+        let constant13_out1 = self.constant13.val();
+        let mul41_out1 = (constant13_out1)
+            .unsqueeze_dims(&[0isize, 1isize])
+            .mul(mul40_out1);
+        let linear16_out1 = self.linear16.forward(mul41_out1);
+        let reshape17_out1 = linear16_out1.reshape(concat2_out1);
+        let transpose13_out1 = reshape17_out1.permute([0, 2, 1, 3]);
+        let constant138_out1 = self.constant138.val();
         let pow12_out1 = transpose13_out1
             .clone()
-            .powf((constant142_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant138_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean12_out1 = { pow12_out1.mean_dim(3usize) };
         let sqrt12_out1 = reducemean12_out1.sqrt();
         let reciprocal12_out1 = sqrt12_out1.recip();
@@ -1071,12 +1464,12 @@ impl Submodule4 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul42_out1);
         let linear17_out1 = self.linear17.forward(encoder_hidden_states.clone());
-        let reshape18_out1 = linear17_out1.reshape([1, -1, 8, 128]);
+        let reshape18_out1 = linear17_out1.reshape(concat11_out1);
         let transpose14_out1 = reshape18_out1.permute([0, 2, 1, 3]);
-        let constant145_out1 = self.constant145.val();
+        let constant140_out1 = self.constant140.val();
         let pow13_out1 = transpose14_out1
             .clone()
-            .powf((constant145_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant140_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean13_out1 = { pow13_out1.mean_dim(3usize) };
         let sqrt13_out1 = reducemean13_out1.sqrt();
         let reciprocal13_out1 = sqrt13_out1.recip();
@@ -1085,18 +1478,20 @@ impl Submodule4 {
         let mul45_out1 = (constant11_out1)
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul44_out1);
-        let linear18_out1 = self.linear18.forward(encoder_hidden_states);
-        let reshape19_out1 = linear18_out1.reshape([1, -1, 8, 128]);
+        let linear18_out1 = self.linear18.forward(encoder_hidden_states.clone());
+        let reshape19_out1 = linear18_out1.reshape(concat11_out1);
         let transpose15_out1 = reshape19_out1.permute([0, 2, 1, 3]);
         let (attention4_out1,) = {
             let q = mul43_out1;
             let k = mul45_out1.clone();
             let v = transpose15_out1.clone();
+            let hide = expand1_out1.clone().bool_not();
+            let hidden_rows = hide.clone().all_dim(3);
             let attention4_out1 = burn::tensor::module::attention(
                 q,
                 k,
                 v,
-                None,
+                Some(hide),
                 None,
                 burn::tensor::ops::AttentionModuleOptions {
                     scale: Some(0.0883883461356163f64),
@@ -1104,16 +1499,20 @@ impl Submodule4 {
                     is_causal: false,
                 },
             );
+            let attention4_out1 = {
+                let dims = attention4_out1.dims();
+                attention4_out1.mask_fill(hidden_rows.expand(dims), 0.0)
+            };
             (attention4_out1,)
         };
         let transpose16_out1 = attention4_out1.permute([0, 2, 1, 3]);
-        let reshape20_out1 = transpose16_out1.reshape([1, -1, 1024]);
+        let reshape20_out1 = transpose16_out1.reshape(concat10_out1);
         let linear19_out1 = self.linear19.forward(reshape20_out1);
         let add11_out1 = add10_out1.add(linear19_out1);
-        let constant149_out1 = self.constant149.val();
+        let constant142_out1 = self.constant142.val();
         let pow14_out1 = add11_out1
             .clone()
-            .powf((constant149_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant142_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean14_out1 = { pow14_out1.mean_dim(2usize) };
         let sqrt14_out1 = reducemean14_out1.sqrt();
         let reciprocal14_out1 = sqrt14_out1.recip();
@@ -1129,10 +1528,10 @@ impl Submodule4 {
         let mul49_out1 = mul48_out1.mul(linear21_out1);
         let linear22_out1 = self.linear22.forward(mul49_out1);
         let add12_out1 = add11_out1.add(linear22_out1);
-        let constant151_out1 = self.constant151.val();
+        let constant144_out1 = self.constant144.val();
         let pow15_out1 = add12_out1
             .clone()
-            .powf((constant151_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant144_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean15_out1 = { pow15_out1.mean_dim(2usize) };
         let sqrt15_out1 = reducemean15_out1.sqrt();
         let reciprocal15_out1 = sqrt15_out1.recip();
@@ -1142,12 +1541,12 @@ impl Submodule4 {
             .unsqueeze_dims(&[0isize, 1isize])
             .mul(mul50_out1);
         let linear23_out1 = self.linear23.forward(mul51_out1.clone());
-        let reshape21_out1 = linear23_out1.reshape([1, -1, 8, 128]);
+        let reshape21_out1 = linear23_out1.reshape(concat2_out1);
         let transpose17_out1 = reshape21_out1.permute([0, 2, 1, 3]);
-        let constant154_out1 = self.constant154.val();
+        let constant146_out1 = self.constant146.val();
         let pow16_out1 = transpose17_out1
             .clone()
-            .powf((constant154_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant146_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean16_out1 = { pow16_out1.mean_dim(3usize) };
         let sqrt16_out1 = reducemean16_out1.sqrt();
         let reciprocal16_out1 = sqrt16_out1.recip();
@@ -1157,12 +1556,12 @@ impl Submodule4 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul52_out1);
         let linear24_out1 = self.linear24.forward(mul51_out1.clone());
-        let reshape22_out1 = linear24_out1.reshape([1, -1, 4, 128]);
+        let reshape22_out1 = linear24_out1.reshape(concat3_out1);
         let transpose18_out1 = reshape22_out1.permute([0, 2, 1, 3]);
-        let constant157_out1 = self.constant157.val();
+        let constant148_out1 = self.constant148.val();
         let pow17_out1 = transpose18_out1
             .clone()
-            .powf((constant157_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant148_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean17_out1 = { pow17_out1.mean_dim(3usize) };
         let sqrt17_out1 = reducemean17_out1.sqrt();
         let reciprocal17_out1 = sqrt17_out1.recip();
@@ -1172,50 +1571,35 @@ impl Submodule4 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul54_out1);
         let linear25_out1 = self.linear25.forward(mul51_out1);
-        let reshape23_out1 = linear25_out1.reshape([1, -1, 4, 128]);
+        let reshape23_out1 = linear25_out1.reshape(concat3_out1);
         let transpose19_out1 = reshape23_out1.permute([0, 2, 1, 3]);
         let split_tensors = mul53_out1.split_with_sizes([64, 64].into(), 3);
         let [split5_out1, split5_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze16_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let unsqueeze17_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let mul56_out1 = split5_out1.clone().mul(unsqueeze16_out1.clone());
-        let mul57_out1 = split5_out2.clone().mul(unsqueeze17_out1.clone());
+        let unsqueeze17_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let unsqueeze18_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let mul56_out1 = split5_out1.clone().mul(unsqueeze17_out1.clone());
+        let mul57_out1 = split5_out2.clone().mul(unsqueeze18_out1.clone());
         let sub5_out1 = mul56_out1.sub(mul57_out1);
-        let mul58_out1 = split5_out2.mul(unsqueeze16_out1);
-        let mul59_out1 = split5_out1.mul(unsqueeze17_out1);
+        let mul58_out1 = split5_out2.mul(unsqueeze17_out1);
+        let mul59_out1 = split5_out1.mul(unsqueeze18_out1);
         let add13_out1 = mul58_out1.add(mul59_out1);
-        let concat7_out1 = burn::tensor::Tensor::cat([sub5_out1, add13_out1].into(), 3);
+        let concat14_out1 = burn::tensor::Tensor::cat([sub5_out1, add13_out1].into(), 3);
         let split_tensors = mul55_out1.split_with_sizes([64, 64].into(), 3);
         let [split6_out1, split6_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze18_out1: Tensor<4> = cos1_out1.unsqueeze_dims::<4>(&[1]);
-        let unsqueeze19_out1: Tensor<4> = sin1_out1.unsqueeze_dims::<4>(&[1]);
-        let mul60_out1 = split6_out1.clone().mul(unsqueeze18_out1.clone());
-        let mul61_out1 = split6_out2.clone().mul(unsqueeze19_out1.clone());
+        let unsqueeze19_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let unsqueeze20_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let mul60_out1 = split6_out1.clone().mul(unsqueeze19_out1.clone());
+        let mul61_out1 = split6_out2.clone().mul(unsqueeze20_out1.clone());
         let sub6_out1 = mul60_out1.sub(mul61_out1);
-        let mul62_out1 = split6_out2.mul(unsqueeze18_out1);
-        let mul63_out1 = split6_out1.mul(unsqueeze19_out1);
+        let mul62_out1 = split6_out2.mul(unsqueeze19_out1);
+        let mul63_out1 = split6_out1.mul(unsqueeze20_out1);
         let add14_out1 = mul62_out1.add(mul63_out1);
-        let concat8_out1 = burn::tensor::Tensor::cat([sub6_out1, add14_out1].into(), 3);
-        let unsqueeze20_out1: Tensor<5> = concat8_out1.clone().unsqueeze_dims::<5>(&[2]);
-        let expand5_out1 = {
-            let onnx_shape: [i64; 5usize] = concat3_out1;
-            let input_dims = unsqueeze20_out1.dims();
-            let mut shape = onnx_shape;
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..5usize {
-                let dim_offset = i;
-                if shape[dim_offset] == 1 && input_dims[i] > 1 {
-                    shape[dim_offset] = input_dims[i] as i64;
-                }
-            }
-            unsqueeze20_out1.expand(shape)
-        };
-        let reshape24_out1 = expand5_out1.reshape([1, 8, -1, 128]);
-        let unsqueeze21_out1: Tensor<5> = transpose19_out1
+        let concat15_out1 = burn::tensor::Tensor::cat([sub6_out1, add14_out1].into(), 3);
+        let unsqueeze21_out1: Tensor<5> = concat15_out1
             .clone()
             .unsqueeze_dims::<5>(&[2]);
         let expand6_out1 = {
-            let onnx_shape: [i64; 5usize] = concat3_out1;
+            let onnx_shape: [i64; 5usize] = concat6_out1;
             let input_dims = unsqueeze21_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
@@ -1227,9 +1611,26 @@ impl Submodule4 {
             }
             unsqueeze21_out1.expand(shape)
         };
-        let reshape25_out1 = expand6_out1.reshape([1, 8, -1, 128]);
+        let reshape24_out1 = expand6_out1.reshape(concat7_out1);
+        let unsqueeze22_out1: Tensor<5> = transpose19_out1
+            .clone()
+            .unsqueeze_dims::<5>(&[2]);
+        let expand7_out1 = {
+            let onnx_shape: [i64; 5usize] = concat6_out1;
+            let input_dims = unsqueeze22_out1.dims();
+            let mut shape = onnx_shape;
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..5usize {
+                let dim_offset = i;
+                if shape[dim_offset] == 1 && input_dims[i] > 1 {
+                    shape[dim_offset] = input_dims[i] as i64;
+                }
+            }
+            unsqueeze22_out1.expand(shape)
+        };
+        let reshape25_out1 = expand7_out1.reshape(concat7_out1);
         let (attention5_out1,) = {
-            let q = concat7_out1;
+            let q = concat14_out1;
             let k = reshape24_out1;
             let v = reshape25_out1;
             let hide = {
@@ -1264,245 +1665,13 @@ impl Submodule4 {
             (attention5_out1,)
         };
         let transpose20_out1 = attention5_out1.permute([0, 2, 1, 3]);
-        let reshape26_out1 = transpose20_out1.reshape([1, -1, 1024]);
+        let reshape26_out1 = transpose20_out1.reshape(concat10_out1);
         let linear26_out1 = self.linear26.forward(reshape26_out1);
         let add15_out1 = add12_out1.add(linear26_out1);
-        (add15_out1, mul45_out1, transpose15_out1, concat8_out1, transpose19_out1)
-    }
-}
-#[derive(Module, Debug)]
-pub struct Submodule5 {
-    constant171: burn::module::Param<Tensor<1>>,
-    constant20: burn::module::Param<Tensor<1>>,
-    linear27: Linear,
-    constant174: burn::module::Param<Tensor<1>>,
-    constant17: burn::module::Param<Tensor<1>>,
-    linear28: Linear,
-    constant177: burn::module::Param<Tensor<1>>,
-    constant18: burn::module::Param<Tensor<1>>,
-    linear29: Linear,
-    linear30: Linear,
-    constant181: burn::module::Param<Tensor<1>>,
-    constant21: burn::module::Param<Tensor<1>>,
-    linear31: Linear,
-    linear32: Linear,
-    linear33: Linear,
-    constant183: burn::module::Param<Tensor<1>>,
-    constant26: burn::module::Param<Tensor<1>>,
-    linear34: Linear,
-    constant186: burn::module::Param<Tensor<1>>,
-    constant22: burn::module::Param<Tensor<1>>,
-    linear35: Linear,
-    constant189: burn::module::Param<Tensor<1>>,
-    constant23: burn::module::Param<Tensor<1>>,
-    linear36: Linear,
-    linear37: Linear,
-    #[module(skip)]
-    device: Device,
-}
-impl Submodule5 {
-    #[allow(unused_variables)]
-    pub fn new(device: &Device) -> Self {
-        let constant171: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant20: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([1024], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [1024].into(),
-        );
-        let linear27 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant174: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant17: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([128], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [128].into(),
-        );
-        let linear28 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant177: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant18: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([128], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [128].into(),
-        );
-        let linear29 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let linear30 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant181: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant21: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([1024], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [1024].into(),
-        );
-        let linear31 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
-        let linear32 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
-        let linear33 = LinearConfig::new(3072, 1024).with_bias(false).init(device);
-        let constant183: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant26: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([1024], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [1024].into(),
-        );
-        let linear34 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant186: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant22: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([128], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [128].into(),
-        );
-        let linear35 = LinearConfig::new(1024, 512).with_bias(false).init(device);
-        let constant189: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::from_data(
-                burn::tensor::TensorData::from([2f64]),
-                (device, burn::tensor::DType::F32),
-            ),
-            device.clone(),
-            false,
-            [1].into(),
-        );
-        let constant23: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
-            burn::module::ParamId::new(),
-            move |device, _require_grad| Tensor::<
-                1,
-            >::zeros([128], (device, burn::tensor::DType::F32)),
-            device.clone(),
-            false,
-            [128].into(),
-        );
-        let linear36 = LinearConfig::new(1024, 512).with_bias(false).init(device);
-        let linear37 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        Self {
-            constant171,
-            constant20,
-            linear27,
-            constant174,
-            constant17,
-            linear28,
-            constant177,
-            constant18,
-            linear29,
-            linear30,
-            constant181,
-            constant21,
-            linear31,
-            linear32,
-            linear33,
-            constant183,
-            constant26,
-            linear34,
-            constant186,
-            constant22,
-            linear35,
-            constant189,
-            constant23,
-            linear36,
-            linear37,
-            device: device.clone(),
-        }
-    }
-    #[allow(clippy::let_and_return, clippy::approx_constant)]
-    pub fn forward(
-        &self,
-        add15_out1: Tensor<3>,
-        encoder_hidden_states: Tensor<3>,
-        cos1_out1: Tensor<3>,
-        sin1_out1: Tensor<3>,
-        concat3_out1: [i64; 5],
-    ) -> (Tensor<3>, Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>) {
-        let constant171_out1 = self.constant171.val();
+        let constant158_out1 = self.constant158.val();
         let pow18_out1 = add15_out1
             .clone()
-            .powf((constant171_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant158_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean18_out1 = { pow18_out1.mean_dim(2usize) };
         let sqrt18_out1 = reducemean18_out1.sqrt();
         let reciprocal18_out1 = sqrt18_out1.recip();
@@ -1512,12 +1681,12 @@ impl Submodule5 {
             .unsqueeze_dims(&[0isize, 1isize])
             .mul(mul64_out1);
         let linear27_out1 = self.linear27.forward(mul65_out1);
-        let reshape27_out1 = linear27_out1.reshape([1, -1, 8, 128]);
+        let reshape27_out1 = linear27_out1.reshape(concat2_out1);
         let transpose21_out1 = reshape27_out1.permute([0, 2, 1, 3]);
-        let constant174_out1 = self.constant174.val();
+        let constant160_out1 = self.constant160.val();
         let pow19_out1 = transpose21_out1
             .clone()
-            .powf((constant174_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant160_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean19_out1 = { pow19_out1.mean_dim(3usize) };
         let sqrt19_out1 = reducemean19_out1.sqrt();
         let reciprocal19_out1 = sqrt19_out1.recip();
@@ -1527,12 +1696,12 @@ impl Submodule5 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul66_out1);
         let linear28_out1 = self.linear28.forward(encoder_hidden_states.clone());
-        let reshape28_out1 = linear28_out1.reshape([1, -1, 8, 128]);
+        let reshape28_out1 = linear28_out1.reshape(concat11_out1);
         let transpose22_out1 = reshape28_out1.permute([0, 2, 1, 3]);
-        let constant177_out1 = self.constant177.val();
+        let constant162_out1 = self.constant162.val();
         let pow20_out1 = transpose22_out1
             .clone()
-            .powf((constant177_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant162_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean20_out1 = { pow20_out1.mean_dim(3usize) };
         let sqrt20_out1 = reducemean20_out1.sqrt();
         let reciprocal20_out1 = sqrt20_out1.recip();
@@ -1542,17 +1711,19 @@ impl Submodule5 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul68_out1);
         let linear29_out1 = self.linear29.forward(encoder_hidden_states);
-        let reshape29_out1 = linear29_out1.reshape([1, -1, 8, 128]);
+        let reshape29_out1 = linear29_out1.reshape(concat11_out1);
         let transpose23_out1 = reshape29_out1.permute([0, 2, 1, 3]);
         let (attention6_out1,) = {
             let q = mul67_out1;
             let k = mul69_out1.clone();
             let v = transpose23_out1.clone();
+            let hide = expand1_out1.bool_not();
+            let hidden_rows = hide.clone().all_dim(3);
             let attention6_out1 = burn::tensor::module::attention(
                 q,
                 k,
                 v,
-                None,
+                Some(hide),
                 None,
                 burn::tensor::ops::AttentionModuleOptions {
                     scale: Some(0.0883883461356163f64),
@@ -1560,16 +1731,20 @@ impl Submodule5 {
                     is_causal: false,
                 },
             );
+            let attention6_out1 = {
+                let dims = attention6_out1.dims();
+                attention6_out1.mask_fill(hidden_rows.expand(dims), 0.0)
+            };
             (attention6_out1,)
         };
         let transpose24_out1 = attention6_out1.permute([0, 2, 1, 3]);
-        let reshape30_out1 = transpose24_out1.reshape([1, -1, 1024]);
+        let reshape30_out1 = transpose24_out1.reshape(concat10_out1);
         let linear30_out1 = self.linear30.forward(reshape30_out1);
         let add16_out1 = add15_out1.add(linear30_out1);
-        let constant181_out1 = self.constant181.val();
+        let constant164_out1 = self.constant164.val();
         let pow21_out1 = add16_out1
             .clone()
-            .powf((constant181_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant164_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean21_out1 = { pow21_out1.mean_dim(2usize) };
         let sqrt21_out1 = reducemean21_out1.sqrt();
         let reciprocal21_out1 = sqrt21_out1.recip();
@@ -1585,10 +1760,10 @@ impl Submodule5 {
         let mul73_out1 = mul72_out1.mul(linear32_out1);
         let linear33_out1 = self.linear33.forward(mul73_out1);
         let add17_out1 = add16_out1.add(linear33_out1);
-        let constant183_out1 = self.constant183.val();
+        let constant166_out1 = self.constant166.val();
         let pow22_out1 = add17_out1
             .clone()
-            .powf((constant183_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant166_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean22_out1 = { pow22_out1.mean_dim(2usize) };
         let sqrt22_out1 = reducemean22_out1.sqrt();
         let reciprocal22_out1 = sqrt22_out1.recip();
@@ -1598,12 +1773,12 @@ impl Submodule5 {
             .unsqueeze_dims(&[0isize, 1isize])
             .mul(mul74_out1);
         let linear34_out1 = self.linear34.forward(mul75_out1.clone());
-        let reshape31_out1 = linear34_out1.reshape([1, -1, 8, 128]);
+        let reshape31_out1 = linear34_out1.reshape(concat2_out1);
         let transpose25_out1 = reshape31_out1.permute([0, 2, 1, 3]);
-        let constant186_out1 = self.constant186.val();
+        let constant168_out1 = self.constant168.val();
         let pow23_out1 = transpose25_out1
             .clone()
-            .powf((constant186_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant168_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean23_out1 = { pow23_out1.mean_dim(3usize) };
         let sqrt23_out1 = reducemean23_out1.sqrt();
         let reciprocal23_out1 = sqrt23_out1.recip();
@@ -1613,12 +1788,12 @@ impl Submodule5 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul76_out1);
         let linear35_out1 = self.linear35.forward(mul75_out1.clone());
-        let reshape32_out1 = linear35_out1.reshape([1, -1, 4, 128]);
+        let reshape32_out1 = linear35_out1.reshape(concat3_out1);
         let transpose26_out1 = reshape32_out1.permute([0, 2, 1, 3]);
-        let constant189_out1 = self.constant189.val();
+        let constant170_out1 = self.constant170.val();
         let pow24_out1 = transpose26_out1
             .clone()
-            .powf((constant189_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant170_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean24_out1 = { pow24_out1.mean_dim(3usize) };
         let sqrt24_out1 = reducemean24_out1.sqrt();
         let reciprocal24_out1 = sqrt24_out1.recip();
@@ -1628,52 +1803,35 @@ impl Submodule5 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul78_out1);
         let linear36_out1 = self.linear36.forward(mul75_out1);
-        let reshape33_out1 = linear36_out1.reshape([1, -1, 4, 128]);
+        let reshape33_out1 = linear36_out1.reshape(concat3_out1);
         let transpose27_out1 = reshape33_out1.permute([0, 2, 1, 3]);
         let split_tensors = mul77_out1.split_with_sizes([64, 64].into(), 3);
         let [split7_out1, split7_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze22_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let unsqueeze23_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
-        let mul80_out1 = split7_out1.clone().mul(unsqueeze22_out1.clone());
-        let mul81_out1 = split7_out2.clone().mul(unsqueeze23_out1.clone());
+        let unsqueeze23_out1: Tensor<4> = cos1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let unsqueeze24_out1: Tensor<4> = sin1_out1.clone().unsqueeze_dims::<4>(&[1]);
+        let mul80_out1 = split7_out1.clone().mul(unsqueeze23_out1.clone());
+        let mul81_out1 = split7_out2.clone().mul(unsqueeze24_out1.clone());
         let sub7_out1 = mul80_out1.sub(mul81_out1);
-        let mul82_out1 = split7_out2.mul(unsqueeze22_out1);
-        let mul83_out1 = split7_out1.mul(unsqueeze23_out1);
+        let mul82_out1 = split7_out2.mul(unsqueeze23_out1);
+        let mul83_out1 = split7_out1.mul(unsqueeze24_out1);
         let add18_out1 = mul82_out1.add(mul83_out1);
-        let concat9_out1 = burn::tensor::Tensor::cat([sub7_out1, add18_out1].into(), 3);
+        let concat16_out1 = burn::tensor::Tensor::cat([sub7_out1, add18_out1].into(), 3);
         let split_tensors = mul79_out1.split_with_sizes([64, 64].into(), 3);
         let [split8_out1, split8_out2] = split_tensors.try_into().unwrap();
-        let unsqueeze24_out1: Tensor<4> = cos1_out1.unsqueeze_dims::<4>(&[1]);
-        let unsqueeze25_out1: Tensor<4> = sin1_out1.unsqueeze_dims::<4>(&[1]);
-        let mul84_out1 = split8_out1.clone().mul(unsqueeze24_out1.clone());
-        let mul85_out1 = split8_out2.clone().mul(unsqueeze25_out1.clone());
+        let unsqueeze25_out1: Tensor<4> = cos1_out1.unsqueeze_dims::<4>(&[1]);
+        let unsqueeze26_out1: Tensor<4> = sin1_out1.unsqueeze_dims::<4>(&[1]);
+        let mul84_out1 = split8_out1.clone().mul(unsqueeze25_out1.clone());
+        let mul85_out1 = split8_out2.clone().mul(unsqueeze26_out1.clone());
         let sub8_out1 = mul84_out1.sub(mul85_out1);
-        let mul86_out1 = split8_out2.mul(unsqueeze24_out1);
-        let mul87_out1 = split8_out1.mul(unsqueeze25_out1);
+        let mul86_out1 = split8_out2.mul(unsqueeze25_out1);
+        let mul87_out1 = split8_out1.mul(unsqueeze26_out1);
         let add19_out1 = mul86_out1.add(mul87_out1);
-        let concat10_out1 = burn::tensor::Tensor::cat([sub8_out1, add19_out1].into(), 3);
-        let unsqueeze26_out1: Tensor<5> = concat10_out1
-            .clone()
-            .unsqueeze_dims::<5>(&[2]);
-        let expand7_out1 = {
-            let onnx_shape: [i64; 5usize] = concat3_out1;
-            let input_dims = unsqueeze26_out1.dims();
-            let mut shape = onnx_shape;
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..5usize {
-                let dim_offset = i;
-                if shape[dim_offset] == 1 && input_dims[i] > 1 {
-                    shape[dim_offset] = input_dims[i] as i64;
-                }
-            }
-            unsqueeze26_out1.expand(shape)
-        };
-        let reshape34_out1 = expand7_out1.reshape([1, 8, -1, 128]);
-        let unsqueeze27_out1: Tensor<5> = transpose27_out1
+        let concat17_out1 = burn::tensor::Tensor::cat([sub8_out1, add19_out1].into(), 3);
+        let unsqueeze27_out1: Tensor<5> = concat17_out1
             .clone()
             .unsqueeze_dims::<5>(&[2]);
         let expand8_out1 = {
-            let onnx_shape: [i64; 5usize] = concat3_out1;
+            let onnx_shape: [i64; 5usize] = concat6_out1;
             let input_dims = unsqueeze27_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
@@ -1685,9 +1843,26 @@ impl Submodule5 {
             }
             unsqueeze27_out1.expand(shape)
         };
-        let reshape35_out1 = expand8_out1.reshape([1, 8, -1, 128]);
+        let reshape34_out1 = expand8_out1.reshape(concat7_out1);
+        let unsqueeze28_out1: Tensor<5> = transpose27_out1
+            .clone()
+            .unsqueeze_dims::<5>(&[2]);
+        let expand9_out1 = {
+            let onnx_shape: [i64; 5usize] = concat6_out1;
+            let input_dims = unsqueeze28_out1.dims();
+            let mut shape = onnx_shape;
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..5usize {
+                let dim_offset = i;
+                if shape[dim_offset] == 1 && input_dims[i] > 1 {
+                    shape[dim_offset] = input_dims[i] as i64;
+                }
+            }
+            unsqueeze28_out1.expand(shape)
+        };
+        let reshape35_out1 = expand9_out1.reshape(concat7_out1);
         let (attention7_out1,) = {
-            let q = concat9_out1;
+            let q = concat16_out1;
             let k = reshape34_out1;
             let v = reshape35_out1;
             let hide = {
@@ -1722,38 +1897,48 @@ impl Submodule5 {
             (attention7_out1,)
         };
         let transpose28_out1 = attention7_out1.permute([0, 2, 1, 3]);
-        let reshape36_out1 = transpose28_out1.reshape([1, -1, 1024]);
+        let reshape36_out1 = transpose28_out1.reshape(concat10_out1);
         let linear37_out1 = self.linear37.forward(reshape36_out1);
         let add20_out1 = add17_out1.add(linear37_out1);
-        (add20_out1, mul69_out1, transpose23_out1, concat10_out1, transpose27_out1)
+        (
+            add20_out1,
+            mul45_out1,
+            transpose15_out1,
+            concat15_out1,
+            transpose19_out1,
+            mul69_out1,
+            transpose23_out1,
+            concat17_out1,
+            transpose27_out1,
+        )
     }
 }
 #[derive(Module, Debug)]
-pub struct Submodule6 {
-    constant203: burn::module::Param<Tensor<1>>,
+pub struct Submodule5 {
+    constant180: burn::module::Param<Tensor<1>>,
     constant27: burn::module::Param<Tensor<1>>,
     linear38: Linear,
-    constant206: burn::module::Param<Tensor<1>>,
+    constant182: burn::module::Param<Tensor<1>>,
     constant24: burn::module::Param<Tensor<1>>,
     linear39: Linear,
-    constant209: burn::module::Param<Tensor<1>>,
+    constant184: burn::module::Param<Tensor<1>>,
     constant25: burn::module::Param<Tensor<1>>,
     linear40: Linear,
     linear41: Linear,
-    constant213: burn::module::Param<Tensor<1>>,
+    constant186: burn::module::Param<Tensor<1>>,
     constant28: burn::module::Param<Tensor<1>>,
     linear42: Linear,
     linear43: Linear,
     linear44: Linear,
-    constant219: burn::module::Param<Tensor<1>>,
+    constant192: burn::module::Param<Tensor<1>>,
     constant29: burn::module::Param<Tensor<1>>,
     #[module(skip)]
     device: Device,
 }
-impl Submodule6 {
+impl Submodule5 {
     #[allow(unused_variables)]
     pub fn new(device: &Device) -> Self {
-        let constant203: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant180: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -1775,7 +1960,7 @@ impl Submodule6 {
             [1024].into(),
         );
         let linear38 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant206: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant182: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -1797,7 +1982,7 @@ impl Submodule6 {
             [128].into(),
         );
         let linear39 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant209: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant184: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -1820,7 +2005,7 @@ impl Submodule6 {
         );
         let linear40 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
         let linear41 = LinearConfig::new(1024, 1024).with_bias(false).init(device);
-        let constant213: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant186: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -1844,7 +2029,7 @@ impl Submodule6 {
         let linear42 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
         let linear43 = LinearConfig::new(1024, 3072).with_bias(false).init(device);
         let linear44 = LinearConfig::new(3072, 1024).with_bias(false).init(device);
-        let constant219: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant192: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -1866,22 +2051,22 @@ impl Submodule6 {
             [1024].into(),
         );
         Self {
-            constant203,
+            constant180,
             constant27,
             linear38,
-            constant206,
+            constant182,
             constant24,
             linear39,
-            constant209,
+            constant184,
             constant25,
             linear40,
             linear41,
-            constant213,
+            constant186,
             constant28,
             linear42,
             linear43,
             linear44,
-            constant219,
+            constant192,
             constant29,
             device: device.clone(),
         }
@@ -1890,13 +2075,17 @@ impl Submodule6 {
     pub fn forward(
         &self,
         add20_out1: Tensor<3>,
+        concat2_out1: [i64; 4],
         encoder_hidden_states: Tensor<3>,
+        concat11_out1: [i64; 4],
+        expand1_out1: Tensor<4, Bool>,
+        concat10_out1: [i64; 3],
         constant30_out1: Tensor<2>,
     ) -> (Tensor<3>, Tensor<4>, Tensor<4>) {
-        let constant203_out1 = self.constant203.val();
+        let constant180_out1 = self.constant180.val();
         let pow25_out1 = add20_out1
             .clone()
-            .powf((constant203_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant180_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean25_out1 = { pow25_out1.mean_dim(2usize) };
         let sqrt25_out1 = reducemean25_out1.sqrt();
         let reciprocal25_out1 = sqrt25_out1.recip();
@@ -1906,12 +2095,12 @@ impl Submodule6 {
             .unsqueeze_dims(&[0isize, 1isize])
             .mul(mul88_out1);
         let linear38_out1 = self.linear38.forward(mul89_out1);
-        let reshape37_out1 = linear38_out1.reshape([1, -1, 8, 128]);
+        let reshape37_out1 = linear38_out1.reshape(concat2_out1);
         let transpose29_out1 = reshape37_out1.permute([0, 2, 1, 3]);
-        let constant206_out1 = self.constant206.val();
+        let constant182_out1 = self.constant182.val();
         let pow26_out1 = transpose29_out1
             .clone()
-            .powf((constant206_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant182_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean26_out1 = { pow26_out1.mean_dim(3usize) };
         let sqrt26_out1 = reducemean26_out1.sqrt();
         let reciprocal26_out1 = sqrt26_out1.recip();
@@ -1921,12 +2110,12 @@ impl Submodule6 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul90_out1);
         let linear39_out1 = self.linear39.forward(encoder_hidden_states.clone());
-        let reshape38_out1 = linear39_out1.reshape([1, -1, 8, 128]);
+        let reshape38_out1 = linear39_out1.reshape(concat11_out1);
         let transpose30_out1 = reshape38_out1.permute([0, 2, 1, 3]);
-        let constant209_out1 = self.constant209.val();
+        let constant184_out1 = self.constant184.val();
         let pow27_out1 = transpose30_out1
             .clone()
-            .powf((constant209_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
+            .powf((constant184_out1).unsqueeze_dims(&[0isize, 1isize, 2isize]));
         let reducemean27_out1 = { pow27_out1.mean_dim(3usize) };
         let sqrt27_out1 = reducemean27_out1.sqrt();
         let reciprocal27_out1 = sqrt27_out1.recip();
@@ -1936,17 +2125,19 @@ impl Submodule6 {
             .unsqueeze_dims(&[0isize, 1isize, 2isize])
             .mul(mul92_out1);
         let linear40_out1 = self.linear40.forward(encoder_hidden_states);
-        let reshape39_out1 = linear40_out1.reshape([1, -1, 8, 128]);
+        let reshape39_out1 = linear40_out1.reshape(concat11_out1);
         let transpose31_out1 = reshape39_out1.permute([0, 2, 1, 3]);
         let (attention8_out1,) = {
             let q = mul91_out1;
             let k = mul93_out1.clone();
             let v = transpose31_out1.clone();
+            let hide = expand1_out1.bool_not();
+            let hidden_rows = hide.clone().all_dim(3);
             let attention8_out1 = burn::tensor::module::attention(
                 q,
                 k,
                 v,
-                None,
+                Some(hide),
                 None,
                 burn::tensor::ops::AttentionModuleOptions {
                     scale: Some(0.0883883461356163f64),
@@ -1954,16 +2145,20 @@ impl Submodule6 {
                     is_causal: false,
                 },
             );
+            let attention8_out1 = {
+                let dims = attention8_out1.dims();
+                attention8_out1.mask_fill(hidden_rows.expand(dims), 0.0)
+            };
             (attention8_out1,)
         };
         let transpose32_out1 = attention8_out1.permute([0, 2, 1, 3]);
-        let reshape40_out1 = transpose32_out1.reshape([1, -1, 1024]);
+        let reshape40_out1 = transpose32_out1.reshape(concat10_out1);
         let linear41_out1 = self.linear41.forward(reshape40_out1);
         let add21_out1 = add20_out1.add(linear41_out1);
-        let constant213_out1 = self.constant213.val();
+        let constant186_out1 = self.constant186.val();
         let pow28_out1 = add21_out1
             .clone()
-            .powf((constant213_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant186_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean28_out1 = { pow28_out1.mean_dim(2usize) };
         let sqrt28_out1 = reducemean28_out1.sqrt();
         let reciprocal28_out1 = sqrt28_out1.recip();
@@ -1980,10 +2175,10 @@ impl Submodule6 {
         let linear44_out1 = self.linear44.forward(mul97_out1);
         let add22_out1 = add21_out1.add(linear44_out1);
         let slice1_out1 = add22_out1.slice(s![.., - 1.., ..]);
-        let constant219_out1 = self.constant219.val();
+        let constant192_out1 = self.constant192.val();
         let pow29_out1 = slice1_out1
             .clone()
-            .powf((constant219_out1).unsqueeze_dims(&[0isize, 1isize]));
+            .powf((constant192_out1).unsqueeze_dims(&[0isize, 1isize]));
         let reducemean29_out1 = { pow29_out1.mean_dim(2usize) };
         let sqrt29_out1 = reducemean29_out1.sqrt();
         let reciprocal29_out1 = sqrt29_out1.recip();
@@ -2005,7 +2200,6 @@ pub struct Model {
     submodule3: Submodule3,
     submodule4: Submodule4,
     submodule5: Submodule5,
-    submodule6: Submodule6,
     #[module(skip)]
     device: Device,
 }
@@ -2022,14 +2216,12 @@ impl Model {
         let submodule3 = Submodule3::new(device);
         let submodule4 = Submodule4::new(device);
         let submodule5 = Submodule5::new(device);
-        let submodule6 = Submodule6::new(device);
         Self {
             submodule1,
             submodule2,
             submodule3,
             submodule4,
             submodule5,
-            submodule6,
             device: device.clone(),
         }
     }
@@ -2040,6 +2232,7 @@ impl Model {
         input_ids: Tensor<2, Int>,
         position_ids: Tensor<2, Int>,
         encoder_hidden_states: Tensor<3>,
+        encoder_attention_mask: Tensor<2, Int>,
     ) -> (
         Tensor<3>,
         Tensor<4>,
@@ -2060,70 +2253,121 @@ impl Model {
         Tensor<4>,
     ) {
         let (
-            add5_out1,
+            mul7_out1,
             cos1_out1,
             sin1_out1,
+            squeeze1_out1,
+            shape3_out1,
+            transpose3_out1,
+            concat4_out1,
+            shape1_out1,
+            gather1_out1,
+            concat2_out1,
+            shape2_out1,
+            expand1_out1,
             concat3_out1,
             constant30_out1,
-            concat2_out1,
-            transpose3_out1,
-        ) = self.submodule1.forward(input_ids, position_ids);
-        let (transpose9_out1, mul27_out1, add7_out1, mul21_out1, transpose7_out1) = self
+        ) = self
+            .submodule1
+            .forward(
+                input_ids,
+                encoder_hidden_states.clone(),
+                position_ids,
+                encoder_attention_mask,
+            );
+        let (
+            transpose6_out1,
+            concat11_out1,
+            mul19_out1,
+            concat10_out1,
+            add5_out1,
+            concat6_out1,
+            concat7_out1,
+            concat5_out1,
+        ) = self
             .submodule2
-            .forward(add5_out1, encoder_hidden_states.clone());
-        let (transpose13_out1, add10_out1, concat6_out1, transpose11_out1) = self
+            .forward(
+                mul7_out1,
+                cos1_out1.clone(),
+                sin1_out1.clone(),
+                squeeze1_out1,
+                shape3_out1,
+                transpose3_out1.clone(),
+                concat4_out1,
+                shape1_out1,
+                gather1_out1,
+                concat2_out1.clone(),
+                encoder_hidden_states.clone(),
+                shape2_out1,
+            );
+        let (add10_out1, mul21_out1, transpose7_out1, concat13_out1, transpose11_out1) = self
             .submodule3
             .forward(
-                transpose9_out1,
-                mul27_out1,
-                cos1_out1.clone(),
-                sin1_out1.clone(),
-                concat3_out1.clone(),
-                add7_out1,
-            );
-        let (add15_out1, mul45_out1, transpose15_out1, concat8_out1, transpose19_out1) = self
-            .submodule4
-            .forward(
-                transpose13_out1,
+                transpose6_out1,
                 encoder_hidden_states.clone(),
-                add10_out1,
+                concat11_out1.clone(),
+                mul19_out1,
+                expand1_out1.clone(),
+                concat10_out1.clone(),
+                add5_out1,
+                concat2_out1.clone(),
+                concat3_out1.clone(),
                 cos1_out1.clone(),
                 sin1_out1.clone(),
-                concat3_out1.clone(),
+                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
         let (
             add20_out1,
-            mul69_out1,
-            transpose23_out1,
-            concat10_out1,
-            transpose27_out1,
-        ) = self
-            .submodule5
-            .forward(
-                add15_out1,
-                encoder_hidden_states.clone(),
-                cos1_out1,
-                sin1_out1,
-                concat3_out1,
-            );
-        let (matmul45_out1, mul93_out1, transpose31_out1) = self
-            .submodule6
-            .forward(add20_out1, encoder_hidden_states, constant30_out1);
-        (
-            matmul45_out1,
-            concat2_out1,
-            transpose3_out1,
-            mul21_out1,
-            transpose7_out1,
-            concat6_out1,
-            transpose11_out1,
             mul45_out1,
             transpose15_out1,
-            concat8_out1,
+            concat15_out1,
             transpose19_out1,
             mul69_out1,
             transpose23_out1,
-            concat10_out1,
+            concat17_out1,
+            transpose27_out1,
+        ) = self
+            .submodule4
+            .forward(
+                add10_out1,
+                concat2_out1.clone(),
+                encoder_hidden_states.clone(),
+                concat11_out1.clone(),
+                expand1_out1.clone(),
+                concat10_out1.clone(),
+                concat3_out1,
+                cos1_out1,
+                sin1_out1,
+                concat6_out1,
+                concat7_out1,
+            );
+        let (matmul45_out1, mul93_out1, transpose31_out1) = self
+            .submodule5
+            .forward(
+                add20_out1,
+                concat2_out1,
+                encoder_hidden_states,
+                concat11_out1,
+                expand1_out1,
+                concat10_out1,
+                constant30_out1,
+            );
+        (
+            matmul45_out1,
+            concat5_out1,
+            transpose3_out1,
+            mul21_out1,
+            transpose7_out1,
+            concat13_out1,
+            transpose11_out1,
+            mul45_out1,
+            transpose15_out1,
+            concat15_out1,
+            transpose19_out1,
+            mul69_out1,
+            transpose23_out1,
+            concat17_out1,
             transpose27_out1,
             mul93_out1,
             transpose31_out1,

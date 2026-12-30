@@ -9,24 +9,34 @@ use ndarray::{Array1, Array2, Array3, Array4};
 use ort::session::Session;
 use std::path::Path;
 
+// Encoder arch
+const NUM_ENCODER_LAYERS: usize = 17;
+const HIDDEN_DIM: usize = 512;
+const LEFT_CONTEXT: usize = 70;
+const CONV_CONTEXT: usize = 8;
+
+// Decoder
+pub(crate) const DECODER_LSTM_LAYERS: usize = 1;
+pub(crate) const DECODER_LSTM_DIM: usize = 640;
+
 /// Encoder cache state for streaming inference
 /// The cache maintains temporal context across chunks
 #[derive(Default)]
 pub struct EncoderCache {
-    /// channel cache: [1, 1, 70, 512] - batch=1, 70 frame lookback
+    /// channel cache: [n_layers, 1, left_context, hidden_dim]
     pub cache_last_channel: Array4<f32>,
-    /// time cache: [1, 1, 512, 8] - batch=1, fixed 8 time steps
+    /// time cache: [n_layers, 1, hidden_dim, conv_context]
     pub cache_last_time: Array4<f32>,
     /// cache length: [1] with value 0 initially
     pub cache_last_channel_len: Array1<i64>,
 }
 
 impl EncoderCache {
-    /// 17 layers, batch=1, 70 frame lookback, 512 features
+    /// Empty cache, for the start of a stream
     pub fn new() -> Self {
         Self {
-            cache_last_channel: Array4::zeros((17, 1, 70, 512)),
-            cache_last_time: Array4::zeros((17, 1, 512, 8)),
+            cache_last_channel: Array4::zeros((NUM_ENCODER_LAYERS, 1, LEFT_CONTEXT, HIDDEN_DIM)),
+            cache_last_time: Array4::zeros((NUM_ENCODER_LAYERS, 1, HIDDEN_DIM, CONV_CONTEXT)),
             cache_last_channel_len: Array1::from_vec(vec![0i64]),
         }
     }

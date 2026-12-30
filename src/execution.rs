@@ -115,6 +115,10 @@ pub struct ModelConfig {
     pub execution_provider: ExecutionProvider,
     pub intra_threads: usize,
     pub inter_threads: usize,
+    /// See [`ModelConfig::with_max_batch_size`].
+    pub max_batch_size: usize,
+    /// See [`ModelConfig::with_max_batch_seconds`].
+    pub max_batch_seconds: f32,
     #[cfg(feature = "ort")]
     pub configure: Option<Arc<dyn Fn(SessionBuilder) -> ort::Result<SessionBuilder> + Send + Sync>>,
     /// Optional cache directory for compiled CoreML models. When set, avoids
@@ -135,7 +139,9 @@ impl fmt::Debug for ModelConfig {
         let mut s = f.debug_struct("ModelConfig");
         s.field("execution_provider", &self.execution_provider)
             .field("intra_threads", &self.intra_threads)
-            .field("inter_threads", &self.inter_threads);
+            .field("inter_threads", &self.inter_threads)
+            .field("max_batch_size", &self.max_batch_size)
+            .field("max_batch_seconds", &self.max_batch_seconds);
         #[cfg(feature = "ort")]
         s.field(
             "configure",
@@ -158,6 +164,8 @@ impl Default for ModelConfig {
             execution_provider: ExecutionProvider::default(),
             intra_threads: 4,
             inter_threads: 1,
+            max_batch_size: 1,
+            max_batch_seconds: 90.0,
             #[cfg(feature = "ort")]
             configure: None,
             #[cfg(feature = "ort")]
@@ -187,6 +195,22 @@ impl ModelConfig {
 
     pub fn with_inter_threads(mut self, threads: usize) -> Self {
         self.inter_threads = threads;
+        self
+    }
+
+    /// Clips (or pieces of a long file) the encoder may run at once. Default 1.
+    ///
+    /// Worth it on a GPU, where 8 is a good start. Long clips go in smaller batches, see
+    /// [`with_max_batch_seconds`](Self::with_max_batch_seconds). Models that can't batch ignore it.
+    pub fn with_max_batch_size(mut self, clips: usize) -> Self {
+        self.max_batch_size = clips.max(1);
+        self
+    }
+
+    /// Most audio in one encoder batch, padding included. The default, 90, fits a GPU with 6 GB.
+    /// With more memory, raise it so long files get full batches: 8 pieces of 60 s take 480.
+    pub fn with_max_batch_seconds(mut self, seconds: f32) -> Self {
+        self.max_batch_seconds = seconds;
         self
     }
 

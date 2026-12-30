@@ -17,17 +17,19 @@
 //! Reference: https://huggingface.co/nvidia/Nemotron-3-Diarization
 //! Note, my stft code is adapted from: https://librosa.org/doc/main/generated/librosa.stft.html
 
+use crate::audio::to_mono;
+use crate::batch::{self, Limits};
 #[cfg(feature = "burn")]
 use crate::burn_backend::sortformer::SortformerModel;
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig;
 #[cfg(feature = "ort")]
 use crate::tensor_utils::extract_3d_f32;
-use ndarray::{s, Array1, Array2, Array3, Axis};
+use ndarray::{s, Array1, Array2, Array3, ArrayView3, Axis};
 #[cfg(feature = "ort")]
 use ort::session::Session;
 use realfft::RealFftPlanner;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 // Model constants
@@ -278,6 +280,26 @@ pub fn graph_window(session: &Session) -> Option<StreamingWindow> {
     Some((dim("chunk")?, dim("spkcache")?, dim("fifo")?))
 }
 
+#[cfg(feature = "ort")]
+fn has_dynamic_batch(session: &Session) -> bool {
+    session
+        .inputs()
+        .iter()
+        .find(|i| i.name() == "chunk_lengths")
+        .and_then(|i| i.dtype().tensor_shape()?.first().copied())
+        .is_some_and(|clips| clips < 0)
+}
+
+fn check_sample_rate(sample_rate: u32) -> Result<()> {
+    if sample_rate != SAMPLE_RATE as u32 {
+        return Err(Error::Audio(format!(
+            "Expected {} Hz, got {} Hz",
+            SAMPLE_RATE, sample_rate
+        )));
+    }
+    Ok(())
+}
+
 /// Streaming Sortformer speaker diarization engine
 pub struct Sortformer {
     backend: Backend,
@@ -296,11 +318,8 @@ pub struct Sortformer {
     pub left_context: usize,
     // Learned embedding for silence / unused cache slots (from ONNX metadata)
     sil_emb: Array1<f32>, // (EMB_DIM,)
-    // Streaming state. note that, Same way as Nemo
-    spkcache: Array3<f32>,               // (1, 0..spkcache_len, EMB_DIM)
-    spkcache_preds: Option<Array3<f32>>, // (1, 0..spkcache_len, NUM_SPEAKERS), 80ms
-    fifo: Array3<f32>,                   // (1, 0..fifo_len, EMB_DIM)
-    fifo_preds: Array3<f32>,             // (1, 0..fifo_len, NUM_SPEAKERS), 80ms
+    stream: Stream,
+    limits: Limits,
     // Buffered streaming state (used by feed/flush)
     audio_buffer: Vec<f32>,
     // The audio just before `audio_buffer` (feed/flush): the left context, plus one frame so its mel frames
@@ -309,6 +328,42 @@ pub struct Sortformer {
     elapsed_samples: usize,
     // Mel filterbank (cached)
     mel_basis: Array2<f32>,
+}
+
+/// What the model remembers of one audio stream. note that, Same way as Nemo
+struct Stream {
+    spkcache: Array3<f32>,               // (1, 0..spkcache_len, EMB_DIM)
+    spkcache_preds: Option<Array3<f32>>, // (1, 0..spkcache_len, NUM_SPEAKERS), 80ms
+    fifo: Array3<f32>,                   // (1, 0..fifo_len, EMB_DIM)
+    fifo_preds: Array3<f32>,             // (1, 0..fifo_len, NUM_SPEAKERS), 80ms
+}
+
+impl Default for Stream {
+    fn default() -> Self {
+        Self {
+            spkcache: Array3::zeros((1, 0, EMB_DIM)),
+            spkcache_preds: None,
+            fifo: Array3::zeros((1, 0, EMB_DIM)),
+            fifo_preds: Array3::zeros((1, 0, NUM_SPEAKERS)),
+        }
+    }
+}
+
+/// Mel features for one model call of a stream.
+struct Window {
+    /// `(1, frames, N_MELS)`, starting with `lc` left-context frames (80ms), which the pre-encoder
+    /// sees and every output drops (NeMo's `streaming_update(..., lc, rc)`).
+    features: Array3<f32>,
+    /// Frames of `features` that are not padding.
+    len: usize,
+    lc: usize,
+}
+
+/// Model outputs for one window.
+struct Step {
+    preds_diar: Array3<f32>,
+    preds_hires: Array3<f32>,
+    embs: Array3<f32>,
 }
 
 /// The model, on whichever backend its execution configuration selects.
@@ -382,6 +437,18 @@ impl Sortformer {
             #[cfg(feature = "burn")]
             Backend::Burn(_) => false,
         };
+        // exports from before batching take one clip
+        let can_batch = match &backend {
+            #[cfg(feature = "ort")]
+            Backend::Ort(session) => !pinned && has_dynamic_batch(session),
+            #[cfg(feature = "burn")]
+            Backend::Burn(_) => true,
+        };
+        let limits = Limits::new(&config_to_use);
+        let limits = Limits {
+            clips: if can_batch { limits.clips } else { 1 },
+            ..limits
+        };
         let mut instance = Self {
             backend,
             #[cfg(feature = "ort")]
@@ -395,10 +462,8 @@ impl Sortformer {
             spkcache_update_period,
             left_context: if pinned { 0 } else { LEFT_CONTEXT },
             sil_emb,
-            spkcache: Array3::zeros((1, 0, EMB_DIM)),
-            spkcache_preds: None,
-            fifo: Array3::zeros((1, 0, EMB_DIM)),
-            fifo_preds: Array3::zeros((1, 0, NUM_SPEAKERS)),
+            stream: Stream::default(),
+            limits,
             audio_buffer: Vec::new(),
             audio_history: Vec::new(),
             elapsed_samples: 0,
@@ -470,12 +535,13 @@ impl Sortformer {
 
     /// Route streaming calls through `router`; calls it declines run on this instance's session.
     /// Has no effect on an instance running on a burn execution provider.
-    /// Sets the left context to 0: a router keys its graphs on the window, and left context would widen it.
+    /// Turns batching off, and sets the left context to 0: a router keys its graphs on the window, and left context would widen it.
     /// [`Sortformer::set_left_context`] afterwards overrides this, for a router that handles the wider window.
     #[cfg(feature = "ort")]
     pub fn set_session_router(&mut self, router: Box<dyn SessionRouter>) {
         self.router = Some(router);
         self.left_context = 0;
+        self.limits.clips = 1;
         self.reset_state();
     }
 
@@ -544,10 +610,7 @@ impl Sortformer {
         if let Some(router) = self.router.as_mut() {
             router.stream_reset();
         }
-        self.spkcache = Array3::zeros((1, 0, EMB_DIM));
-        self.spkcache_preds = None;
-        self.fifo = Array3::zeros((1, 0, EMB_DIM));
-        self.fifo_preds = Array3::zeros((1, 0, NUM_SPEAKERS));
+        self.stream = Stream::default();
         self.audio_buffer.clear();
         self.audio_history.clear();
         self.elapsed_samples = 0;
@@ -560,31 +623,19 @@ impl Sortformer {
     /// `(predictions [num_frames, NUM_SPEAKERS], mono sample count)`
     pub fn predict_raw(
         &mut self,
-        mut audio: Vec<f32>,
+        audio: Vec<f32>,
         sample_rate: u32,
         channels: u16,
     ) -> Result<(Array2<f32>, u64)> {
-        if sample_rate != SAMPLE_RATE as u32 {
-            return Err(Error::Audio(format!(
-                "Expected {} Hz, got {} Hz",
-                SAMPLE_RATE, sample_rate
-            )));
-        }
-
-        // Convert to mono
-        if channels > 1 {
-            audio = audio
-                .chunks(channels as usize)
-                .map(|chunk| chunk.iter().sum::<f32>() / channels as f32)
-                .collect();
-        }
+        check_sample_rate(sample_rate)?;
+        let audio = to_mono(audio, channels);
 
         // Reset state for new audio
         self.reset_state();
 
         // Extract mel features and run streaming inference
         let features = self.extract_mel_features(&audio)?;
-        let full_preds = self.process_features(&features)?;
+        let full_preds = self.process_features(features)?;
 
         Ok((full_preds, audio.len() as u64))
     }
@@ -628,6 +679,35 @@ impl Sortformer {
         ))
     }
 
+    /// Diarize several clips that share a sample rate and channel count. Returns one result per
+    /// clip, in order, and leaves the streaming state alone.
+    ///
+    /// Batched with [`with_max_batch_size`](crate::ExecutionConfig::with_max_batch_size). Only
+    /// windows of the same size share a run, so this helps with files longer than
+    /// [`latency`](Self::latency).
+    pub fn diarize_batch(
+        &mut self,
+        clips: Vec<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Vec<Result<Vec<SpeakerSegment>>> {
+        let mut lengths = Vec::new();
+        let mut features = Vec::new();
+        for audio in clips {
+            let audio = to_mono(audio, channels);
+            lengths.push(audio.len() as u64);
+            features.push(
+                check_sample_rate(sample_rate).and_then(|()| self.extract_mel_features(&audio)),
+            );
+        }
+        let mut streams: Vec<Stream> = features.iter().map(|_| Stream::default()).collect();
+        self.run_streams(&mut streams, features)
+            .into_iter()
+            .zip(lengths)
+            .map(|(preds, samples)| Ok(Self::post_process(&self.config, &preds?, samples)))
+            .collect()
+    }
+
     /// Streaming diarization: process one audio chunk without resetting state.
     ///
     /// Unlike `diarize()`, this method preserves internal state (FIFO, speaker cache)
@@ -649,7 +729,7 @@ impl Sortformer {
         }
 
         let features = self.extract_mel_features(audio_16k_mono)?;
-        let full_preds = self.process_features(&features)?;
+        let full_preds = self.process_features(features)?;
 
         Ok(Self::post_process(
             &self.config,
@@ -682,7 +762,7 @@ impl Sortformer {
         }
 
         let features = self.extract_mel_features(audio_16k_mono)?;
-        let full_preds = self.process_features(&features)?;
+        let full_preds = self.process_features(features)?;
         let num_valid_frames = full_preds.nrows();
 
         Ok(RawDiarizationPredictions {
@@ -716,10 +796,10 @@ impl Sortformer {
         let mut all_segments = Vec::new();
 
         while self.audio_buffer.len() >= feed_samples {
-            let (chunk_feat, lc) = self.window_features(feed_samples, feed_size)?;
-            let current_len = chunk_feat.shape()[1];
+            let (features, lc) = self.window_features(feed_samples, feed_size)?;
+            let len = features.shape()[1];
 
-            let chunk_preds = self.streaming_update(&chunk_feat, current_len, lc)?;
+            let chunk_preds = self.streaming_update(Window { features, len, lc })?;
 
             // Binarize with absolute sample offset
             let sample_offset = self.elapsed_samples as u64;
@@ -779,11 +859,10 @@ impl Sortformer {
         let feed_size = (self.chunk_len + self.right_context) * SUBSAMPLING;
         let n = self.audio_buffer.len();
         let (features, lc) = self.window_features(n, feed_size)?;
-        let current_len = features.shape()[1];
+        let len = features.shape()[1];
+        let features = self.pad_chunk(features.view(), feed_size);
 
-        let chunk_feat = self.pad_chunk(features.view(), feed_size);
-
-        let chunk_preds = self.streaming_update(&chunk_feat, current_len, lc)?;
+        let chunk_preds = self.streaming_update(Window { features, len, lc })?;
 
         let sample_offset = self.elapsed_samples as u64;
         let mut segments = Self::post_process(&self.config, &chunk_preds, n as u64);
@@ -802,7 +881,7 @@ impl Sortformer {
     /// Zero-pad a short (final) chunk to a whole number of 80ms frames, as NeMo's pre-encoder does.
     /// Padding further, to the full chunk size, changes the predictions of the real frames, so that
     /// is only done when the graph has fixed input shapes.
-    fn pad_chunk(&self, chunk: ndarray::ArrayView3<f32>, feed_size: usize) -> Array3<f32> {
+    fn pad_chunk(&self, chunk: ArrayView3<f32>, feed_size: usize) -> Array3<f32> {
         let len = chunk.shape()[1];
         let target = if self.pinned {
             feed_size
@@ -819,75 +898,141 @@ impl Sortformer {
 
     /// run streaming inference over mel features, returning concatenated per chunk predictions.
     /// note: this shared by `diarize`, `diarize_chunk`, and `diarize_chunk_raw`.
-    fn process_features(&mut self, features: &Array3<f32>) -> Result<Array2<f32>> {
-        let total_frames = features.shape()[1];
-        let chunk_stride = self.chunk_len * SUBSAMPLING;
-        let feed_size = (self.chunk_len + self.right_context) * SUBSAMPLING;
-        let num_chunks = total_frames.div_ceil(chunk_stride);
-
-        let mut all_chunk_preds = Vec::new();
-
-        for chunk_idx in 0..num_chunks {
-            let start = chunk_idx * chunk_stride;
-            let end = (start + feed_size).min(total_frames);
-            // NeMo's streaming_feat_loader: up to left_context frames before the chunk, dropped from its outputs
-            let lc = self.left_context.min(start / SUBSAMPLING);
-            let from = start - lc * SUBSAMPLING;
-            let current_len = end - from;
-
-            let chunk_feat = self.pad_chunk(features.slice(s![.., from..end, ..]), feed_size);
-
-            let chunk_preds = self.streaming_update(&chunk_feat, current_len, lc)?;
-            all_chunk_preds.push(chunk_preds);
-        }
-
-        let mut preds = Self::concat_predictions(&all_chunk_preds);
-        // The last chunk rounds up to whole 80ms frames; trim to the audio's 10ms frame count.
-        if preds.nrows() > total_frames {
-            preds = preds.slice(s![..total_frames, ..]).to_owned();
-        }
-        Ok(preds)
+    fn process_features(&mut self, features: Array3<f32>) -> Result<Array2<f32>> {
+        let mut streams = [std::mem::take(&mut self.stream)];
+        let preds = self.run_streams(&mut streams, vec![Ok(features)]);
+        [self.stream] = streams;
+        preds.into_iter().next().expect("one result per stream")
     }
 
-    /// NeMo's streaming_update with smart cache compression. The 80ms predictions update the
-    /// FIFO and speaker cache; the chunk's 10ms predictions are returned.
-    /// `chunk_feat` starts with `lc` left-context frames (80ms), which the pre-encoder sees and every
-    /// output drops (NeMo's `streaming_update(..., lc, rc)`).
-    fn streaming_update(
+    /// Streaming inference over the mel features of each stream. All streams advance together, and
+    /// those whose windows have the same size share a model run: padding would change the
+    /// predictions. A stream that fails stops, the others go on.
+    fn run_streams(
         &mut self,
-        chunk_feat: &Array3<f32>,
-        current_len: usize,
-        lc: usize,
-    ) -> Result<Array2<f32>> {
-        let spkcache_len = self.spkcache.shape()[1];
-        let fifo_len = self.fifo.shape()[1];
+        streams: &mut [Stream],
+        features: Vec<Result<Array3<f32>>>,
+    ) -> Vec<Result<Array2<f32>>> {
+        let mut results: Vec<Result<Vec<Array2<f32>>>> =
+            features.iter().map(|_| Ok(Vec::new())).collect();
+        let mut frames = vec![0; features.len()];
+        let mut mels = Vec::new();
+        for (i, features) in features.into_iter().enumerate() {
+            match features {
+                Ok(features) => {
+                    frames[i] = features.shape()[1];
+                    mels.push((i, features));
+                }
+                Err(e) => results[i] = Err(e),
+            }
+        }
 
-        // Use empty arrays as fallbacks when lengths are zero (avoids cloning self fields)
-        let empty_3d = Array3::<f32>::zeros((1, 0, EMB_DIM));
-        let fifo_ref = if fifo_len > 0 { &self.fifo } else { &empty_3d };
-        let spkcache_ref = if spkcache_len > 0 {
-            &self.spkcache
-        } else {
-            &empty_3d
+        for chunk_idx in 0.. {
+            // by window, spkcache and fifo length
+            let mut groups: BTreeMap<_, Vec<(usize, Window)>> = BTreeMap::new();
+            for (i, features) in &mels {
+                if results[*i].is_ok()
+                    && let Some(window) = self.window(features, chunk_idx)
+                {
+                    let stream = &streams[*i];
+                    let size = (
+                        window.features.shape()[1],
+                        stream.spkcache.shape()[1],
+                        stream.fifo.shape()[1],
+                    );
+                    groups.entry(size).or_default().push((*i, window));
+                }
+            }
+            if groups.is_empty() {
+                break;
+            }
+            for ((window_frames, ..), group) in groups {
+                let most = self.limits.clips_of(window_frames);
+                for group in group.chunks(most) {
+                    let inputs: Vec<_> = group.iter().map(|(i, w)| (&streams[*i], w)).collect();
+                    match self.run_model(&inputs) {
+                        Ok(steps) => {
+                            for ((i, window), step) in group.iter().zip(steps) {
+                                let preds = self.advance(&mut streams[*i], window, step);
+                                if let Ok(all) = &mut results[*i] {
+                                    all.push(preds);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let errors = batch::same_error(e, group.len());
+                            for ((i, _), error) in group.iter().zip(errors) {
+                                results[*i] = error;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        results
+            .into_iter()
+            .zip(frames)
+            .map(|(chunks, total_frames)| {
+                let mut preds = Self::concat_predictions(&chunks?);
+                // The last chunk rounds up to whole 80ms frames; trim to the audio's 10ms frame count.
+                if preds.nrows() > total_frames {
+                    preds = preds.slice(s![..total_frames, ..]).to_owned();
+                }
+                Ok(preds)
+            })
+            .collect()
+    }
+
+    /// The model input for chunk `chunk_idx` of a clip's mel features, `None` past the end.
+    fn window(&self, features: &Array3<f32>, chunk_idx: usize) -> Option<Window> {
+        let total_frames = features.shape()[1];
+        let feed_size = (self.chunk_len + self.right_context) * SUBSAMPLING;
+        let start = chunk_idx * self.chunk_len * SUBSAMPLING;
+        if start >= total_frames {
+            return None;
+        }
+        let end = (start + feed_size).min(total_frames);
+        // NeMo's streaming_feat_loader: up to left_context frames before the chunk, dropped from its outputs
+        let lc = self.left_context.min(start / SUBSAMPLING);
+        let from = start - lc * SUBSAMPLING;
+        Some(Window {
+            features: self.pad_chunk(features.slice(s![.., from..end, ..]), feed_size),
+            len: end - from,
+            lc,
+        })
+    }
+
+    /// One model call for this instance's own stream.
+    fn streaming_update(&mut self, window: Window) -> Result<Array2<f32>> {
+        let mut stream = std::mem::take(&mut self.stream);
+        let preds = self.run_model(&[(&stream, &window)]).map(|mut steps| {
+            let step = steps.pop().expect("one step per window");
+            self.advance(&mut stream, &window, step)
+        });
+        self.stream = stream;
+        preds
+    }
+
+    /// Runs the model on windows of the same size, from streams with caches of the same size.
+    fn run_model(&mut self, inputs: &[(&Stream, &Window)]) -> Result<Vec<Step>> {
+        let join = |parts: Vec<ArrayView3<f32>>| {
+            ndarray::concatenate(Axis(0), &parts)
+                .map_err(|e| Error::Model(format!("Failed to batch diarization inputs: {e}")))
         };
+        let chunk = join(inputs.iter().map(|(_, w)| w.features.view()).collect())?;
+        let spkcache = join(inputs.iter().map(|(s, _)| s.spkcache.view()).collect())?;
+        let fifo = join(inputs.iter().map(|(s, _)| s.fifo.view()).collect())?;
+        let chunk_lengths: Vec<i64> = inputs.iter().map(|(_, w)| w.len as i64).collect();
 
-        let (preds_diar, preds_hires, new_embs) = match &mut self.backend {
+        let (preds_diar, preds_hires, embs) = match &mut self.backend {
             #[cfg(feature = "ort")]
             Backend::Ort(session) => {
-                let chunk_lengths = Array1::from_vec(vec![current_len as i64]);
-                let spkcache_lengths = Array1::from_vec(vec![spkcache_len as i64]);
-                let fifo_lengths = Array1::from_vec(vec![fifo_len as i64]);
+                use ort::value::{TensorRef, Value};
 
-                // Create borrowed tensor views instead of cloning arrays
-                let chunk_value = ort::value::TensorRef::<f32>::from_array_view(chunk_feat.view())?;
-                let chunk_lengths_value = ort::value::Value::from_array(chunk_lengths)?;
-                let spkcache_value =
-                    ort::value::TensorRef::<f32>::from_array_view(spkcache_ref.view())?;
-                let spkcache_lengths_value = ort::value::Value::from_array(spkcache_lengths)?;
-                let fifo_value = ort::value::TensorRef::<f32>::from_array_view(fifo_ref.view())?;
-                let fifo_lengths_value = ort::value::Value::from_array(fifo_lengths)?;
-
-                let window = (chunk_feat.shape()[1], spkcache_len, fifo_len);
+                let (spkcache_len, fifo_len) = (spkcache.shape()[1], fifo.shape()[1]);
+                let lengths = |n: usize| Array1::from_elem(inputs.len(), n as i64);
+                let window = (chunk.shape()[1], spkcache_len, fifo_len);
                 let inference_start = self.router.is_some().then(std::time::Instant::now);
                 let routed = match self.router.as_mut() {
                     Some(router) => router.session_for(window)?,
@@ -901,12 +1046,12 @@ impl Sortformer {
                         None => session,
                     };
                     let outputs = session.run(ort::inputs!(
-                        "chunk" => chunk_value,
-                        "chunk_lengths" => chunk_lengths_value,
-                        "spkcache" => spkcache_value,
-                        "spkcache_lengths" => spkcache_lengths_value,
-                        "fifo" => fifo_value,
-                        "fifo_lengths" => fifo_lengths_value
+                        "chunk" => TensorRef::<f32>::from_array_view(chunk.view())?,
+                        "chunk_lengths" => Value::from_array(Array1::from_vec(chunk_lengths))?,
+                        "spkcache" => TensorRef::<f32>::from_array_view(spkcache.view())?,
+                        "spkcache_lengths" => Value::from_array(lengths(spkcache_len))?,
+                        "fifo" => TensorRef::<f32>::from_array_view(fifo.view())?,
+                        "fifo_lengths" => Value::from_array(lengths(fifo_len))?
                     ))?;
 
                     (
@@ -923,19 +1068,41 @@ impl Sortformer {
             }
             #[cfg(feature = "burn")]
             Backend::Burn(model) => {
-                let step = model.run(
-                    chunk_feat.view(),
-                    current_len,
-                    spkcache_ref.view(),
-                    fifo_ref.view(),
-                )?;
-                (step.preds_diar, step.preds_hires, step.chunk_embs)
+                model.run(chunk.view(), chunk_lengths, spkcache.view(), fifo.view())?
             }
         };
+        if inputs.len() == 1 {
+            return Ok(vec![Step {
+                preds_diar,
+                preds_hires,
+                embs,
+            }]);
+        }
+        let row = |all: &Array3<f32>, i: usize| all.slice(s![i..i + 1, .., ..]).to_owned();
+        Ok((0..inputs.len())
+            .map(|i| Step {
+                preds_diar: row(&preds_diar, i),
+                preds_hires: row(&preds_hires, i),
+                embs: row(&embs, i),
+            })
+            .collect())
+    }
+
+    /// NeMo's streaming_update with smart cache compression. The 80ms predictions update the
+    /// FIFO and speaker cache; the chunk's 10ms predictions are returned.
+    fn advance(&self, stream: &mut Stream, window: &Window, step: Step) -> Array2<f32> {
+        let Step {
+            preds_diar,
+            preds_hires,
+            embs: new_embs,
+        } = step;
+        let lc = window.lc;
+        let spkcache_len = stream.spkcache.shape()[1];
+        let fifo_len = stream.fifo.shape()[1];
 
         // only keep chunk_len predictions/embeddings... right_context frames
         // participaded in attenttion (__providing lookahead__) but are discarded here.
-        let valid_frames = current_len.div_ceil(SUBSAMPLING).saturating_sub(lc);
+        let valid_frames = window.len.div_ceil(SUBSAMPLING).saturating_sub(lc);
         let keep = self.chunk_len.min(valid_frames);
 
         // Extract 80ms predictions for different parts
@@ -962,17 +1129,17 @@ impl Sortformer {
             .to_owned();
 
         // Append chunk embeddings to FIFO
-        self.fifo = Self::concat_axis1(&self.fifo, &chunk_embs.insert_axis(Axis(0)));
+        stream.fifo = Self::concat_axis1(&stream.fifo, &chunk_embs.insert_axis(Axis(0)));
 
         // Update FIFO predictions
         if fifo_len > 0 {
             let combined = Self::concat_axis1_2d(&fifo_preds, &chunk_preds);
-            self.fifo_preds = combined.insert_axis(Axis(0));
+            stream.fifo_preds = combined.insert_axis(Axis(0));
         } else {
-            self.fifo_preds = chunk_preds.insert_axis(Axis(0));
+            stream.fifo_preds = chunk_preds.insert_axis(Axis(0));
         }
 
-        let fifo_len_after = self.fifo.shape()[1];
+        let fifo_len_after = stream.fifo.shape()[1];
 
         // Move from FIFO to cache when FIFO exceeds limit. The pop length comes from
         // spkcache_update_period and the chunk length without right context, as in NeMo.
@@ -983,52 +1150,61 @@ impl Sortformer {
             pop_out_len = pop_out_len.max((keep + fifo_len).saturating_sub(self.fifo_len));
             pop_out_len = pop_out_len.min(fifo_len_after);
 
-            let pop_out_embs = self.fifo.slice(s![.., ..pop_out_len, ..]).to_owned();
-            let pop_out_preds = self.fifo_preds.slice(s![.., ..pop_out_len, ..]).to_owned();
+            let pop_out_embs = stream.fifo.slice(s![.., ..pop_out_len, ..]).to_owned();
+            let pop_out_preds = stream
+                .fifo_preds
+                .slice(s![.., ..pop_out_len, ..])
+                .to_owned();
 
             // Remove from FIFO
-            self.fifo = self.fifo.slice(s![.., pop_out_len.., ..]).to_owned();
-            self.fifo_preds = self.fifo_preds.slice(s![.., pop_out_len.., ..]).to_owned();
+            stream.fifo = stream.fifo.slice(s![.., pop_out_len.., ..]).to_owned();
+            stream.fifo_preds = stream
+                .fifo_preds
+                .slice(s![.., pop_out_len.., ..])
+                .to_owned();
 
             // Append to cache
-            self.spkcache = Self::concat_axis1(&self.spkcache, &pop_out_embs);
+            stream.spkcache = Self::concat_axis1(&stream.spkcache, &pop_out_embs);
 
-            if let Some(ref cache_preds) = self.spkcache_preds {
-                self.spkcache_preds = Some(Self::concat_axis1(cache_preds, &pop_out_preds));
+            if let Some(ref cache_preds) = stream.spkcache_preds {
+                stream.spkcache_preds = Some(Self::concat_axis1(cache_preds, &pop_out_preds));
             }
 
             // Smart compression when cache exceeds limit
-            if self.spkcache.shape()[1] > self.spkcache_len {
-                if self.spkcache_preds.is_none() {
+            if stream.spkcache.shape()[1] > self.spkcache_len {
+                if stream.spkcache_preds.is_none() {
                     // Initialize cache predictions from initial output
                     let initial_cache_preds =
                         preds_diar.slice(s![.., ..spkcache_len, ..]).to_owned();
                     let combined = Self::concat_axis1(&initial_cache_preds, &pop_out_preds);
-                    self.spkcache_preds = Some(combined);
+                    stream.spkcache_preds = Some(combined);
                 }
 
                 // Use smart compression
-                self.compress_spkcache();
+                self.compress_spkcache(stream);
             }
         }
 
-        Ok(chunk_preds_hires)
+        chunk_preds_hires
     }
 
     /// Smart cache compression
-    fn compress_spkcache(&mut self) {
-        let cache_preds = match &self.spkcache_preds {
+    fn compress_spkcache(&self, stream: &mut Stream) {
+        let cache_preds = match &stream.spkcache_preds {
             Some(p) => p.clone(),
             None => return,
         };
 
-        let n_frames = self.spkcache.shape()[1];
+        let n_frames = stream.spkcache.shape()[1];
         let per_spk = self.spkcache_len / NUM_SPEAKERS;
         if per_spk <= SPKCACHE_SIL_FRAMES_PER_SPK {
             // truncate if cache too small for compression
-            self.spkcache = self.spkcache.slice(s![.., ..self.spkcache_len, ..]).to_owned();
-            if let Some(ref p) = self.spkcache_preds {
-                self.spkcache_preds = Some(p.slice(s![.., ..self.spkcache_len, ..]).to_owned());
+            stream.spkcache = stream
+                .spkcache
+                .slice(s![.., ..self.spkcache_len, ..])
+                .to_owned();
+            if let Some(ref p) = stream.spkcache_preds {
+                stream.spkcache_preds = Some(p.slice(s![.., ..self.spkcache_len, ..]).to_owned());
             }
             return;
         }
@@ -1076,10 +1252,10 @@ impl Sortformer {
         let (topk_indices, is_disabled) = self.get_topk_indices(&scores, n_frames);
 
         // Gather embeddings
-        let (new_embs, new_preds) = self.gather_spkcache(&topk_indices, &is_disabled);
+        let (new_embs, new_preds) = self.gather_spkcache(stream, &topk_indices, &is_disabled);
 
-        self.spkcache = new_embs;
-        self.spkcache_preds = Some(new_preds);
+        stream.spkcache = new_embs;
+        stream.spkcache_preds = Some(new_preds);
     }
 
     /// Calculate quality scores
@@ -1225,13 +1401,14 @@ impl Sortformer {
     /// Gather selected frames
     fn gather_spkcache(
         &self,
+        stream: &Stream,
         indices: &[usize],
         is_disabled: &[bool],
     ) -> (Array3<f32>, Array3<f32>) {
         let mut new_embs = Array3::zeros((1, self.spkcache_len, EMB_DIM));
         let mut new_preds = Array3::zeros((1, self.spkcache_len, NUM_SPEAKERS));
 
-        let cache_preds = self.spkcache_preds.as_ref().unwrap();
+        let cache_preds = stream.spkcache_preds.as_ref().unwrap();
 
         for (i, (&idx, &disabled)) in indices.iter().zip(is_disabled.iter()).enumerate() {
             if i >= self.spkcache_len {
@@ -1241,10 +1418,10 @@ impl Sortformer {
             if disabled {
                 // Use silence embedding; predictions stay zero
                 new_embs.slice_mut(s![0, i, ..]).assign(&self.sil_emb);
-            } else if idx < self.spkcache.shape()[1] {
+            } else if idx < stream.spkcache.shape()[1] {
                 new_embs
                     .slice_mut(s![0, i, ..])
-                    .assign(&self.spkcache.slice(s![0, idx, ..]));
+                    .assign(&stream.spkcache.slice(s![0, idx, ..]));
                 new_preds
                     .slice_mut(s![0, i, ..])
                     .assign(&cache_preds.slice(s![0, idx, ..]));

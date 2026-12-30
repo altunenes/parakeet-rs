@@ -13,10 +13,10 @@ use super::generated::{
 use super::{array3, array4, big_stack, guard, ints, onnx, tensor3, tensor4, vec_f32};
 use crate::error::{Error, Result};
 use crate::execution::ExecutionProvider;
-use crate::model_cohere::CoherePastKv;
+use crate::model_cohere::{CoherePastKv, DecoderAudio};
 use burn::tensor::Device;
 use burn_store::ModuleSnapshot;
-use ndarray::{Array3, ArrayView3};
+use ndarray::{Array2, Array3, ArrayView3};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ const WIDTH_KEY: &str = "encoder.layers.0.norm_feed_forward1.weight";
 const NANO_WIDTH: usize = 768;
 const FULL_WIDTH: usize = 1280;
 
-/// Logits of the last position, and the new cache.
+/// Logits of the last position, clip after clip, and the new cache.
 type Step = (Vec<f32>, CoherePastKv);
 
 /// Allocates a generated model on a big stack (see [`big_stack`]).
@@ -42,6 +42,12 @@ fn build<M: ModuleSnapshot + Send>(
     let mut model = allocate(new)?;
     file.load(&mut *model, weights)?;
     Ok(model)
+}
+
+/// An int64 tensor with the shape of `a`.
+fn ints2(a: &Array2<i64>, device: &Device) -> burn::tensor::Tensor<2, burn::tensor::Int> {
+    let (rows, columns) = a.dim();
+    ints(a.iter().copied().collect(), [rows, columns], device)
 }
 
 enum Encoder {
@@ -73,17 +79,20 @@ impl Cohere2Encoder {
         Ok(Self { model, device })
     }
 
-    /// `features` is `[1, time, n_mels]`; returns the hidden states `[1, frames, hidden]` and the
-    /// outputs of the two encoder blocks the alignment head reads.
+    /// `features` is `[batch, time, n_mels]`, `mask` 1 for the valid frames; returns the hidden
+    /// states `[batch, frames, hidden]` and the outputs of the two encoder blocks the alignment
+    /// head reads.
     pub(crate) fn run(
         &self,
         features: ArrayView3<f32>,
+        mask: &Array2<i64>,
     ) -> Result<(Array3<f32>, Array3<f32>, Array3<f32>)> {
         let (hidden, timestamp, boundary) = guard("running the encoder", || {
             let input = tensor3(features, &self.device);
+            let mask = ints2(mask, &self.device);
             match &self.model {
-                Encoder::Nano(m) => m.forward(input),
-                Encoder::Full(m) => m.forward(input),
+                Encoder::Nano(m) => m.forward(input, mask),
+                Encoder::Full(m) => m.forward(input, mask),
             }
         })?;
         Ok((array3(hidden)?, array3(timestamp)?, array3(boundary)?))
@@ -156,12 +165,14 @@ impl Cohere2AlignmentHead {
 macro_rules! decoder_steps {
     ($first_step:ident, $next_step:ident, $first:ty, $next:ty,
      $([$layer:literal $k:ident $v:ident $ek:ident $ev:ident])*) => {
-        fn $first_step(model: &$first, tokens: &[i64], encoder: ArrayView3<f32>, d: &Device) -> Result<Step> {
-            let n = tokens.len();
+        fn $first_step(model: &$first, tokens: &Array2<i64>, audio: &DecoderAudio, d: &Device) -> Result<Step> {
+            let (batch, n) = tokens.dim();
+            let positions = Array2::from_shape_fn((batch, n), |(_, i)| i as i64);
             let (logits, $($k, $v, $ek, $ev),*) = model.forward(
-                ints(tokens.to_vec(), [1, n], d),
-                ints((0..n as i64).collect(), [1, n], d),
-                tensor3(encoder, d),
+                ints2(tokens, d),
+                ints2(&positions, d),
+                tensor3(audio.hidden.view(), d),
+                ints2(&audio.mask, d),
             );
             let (mut decoder_k, mut decoder_v) = (Vec::new(), Vec::new());
             let (mut encoder_k, mut encoder_v) = (Vec::new(), Vec::new());
@@ -180,8 +191,8 @@ macro_rules! decoder_steps {
             Ok((vec_f32(logits)?, cache))
         }
 
-        fn $next_step(model: &$next, token: i64, past: &CoherePastKv, d: &Device) -> Result<Step> {
-            let past_len = past.past_decoder_len();
+        fn $next_step(model: &$next, tokens: &Array2<i64>, past: &CoherePastKv, audio: &DecoderAudio, d: &Device) -> Result<Step> {
+            let positions = Array2::from_elem(tokens.dim(), past.past_decoder_len() as i64);
             $(
                 let $k = tensor4(past.decoder_k[$layer].view(), d);
                 let $v = tensor4(past.decoder_v[$layer].view(), d);
@@ -189,8 +200,9 @@ macro_rules! decoder_steps {
                 let $ev = tensor4(past.encoder_v[$layer].view(), d);
             )*
             let (logits, $($k, $v),*) = model.forward(
-                ints(vec![token], [1, 1], d),
-                ints(vec![past_len as i64], [1, 1], d),
+                ints2(tokens, d),
+                ints2(&positions, d),
+                ints2(&audio.mask, d),
                 $($k, $v, $ek, $ev),*
             );
             let mut cache = CoherePastKv {
@@ -294,17 +306,22 @@ impl Cohere2Decoder {
         Ok(Self { model, device })
     }
 
-    /// The prompt `tokens`, with an empty cache.
-    pub(crate) fn first_step(&self, tokens: &[i64], encoder: ArrayView3<f32>) -> Result<Step> {
+    /// The prompt `tokens` of each clip, with an empty cache.
+    pub(crate) fn first_step(&self, tokens: &Array2<i64>, audio: &DecoderAudio) -> Result<Step> {
         let d = &self.device;
         guard("running the decoder", || match &self.model {
-            Decoder::Nano { first, .. } => nano_first_step(first, tokens, encoder, d),
-            Decoder::Full { first, .. } => full_first_step(first, tokens, encoder, d),
+            Decoder::Nano { first, .. } => nano_first_step(first, tokens, audio, d),
+            Decoder::Full { first, .. } => full_first_step(first, tokens, audio, d),
         })?
     }
 
-    /// One more token after `past`. No causal mask in this graph, so one token at a time.
-    pub(crate) fn next_step(&self, token: i64, past: &CoherePastKv) -> Result<Step> {
+    /// One more token per clip after `past`. No causal mask in this graph, so one token at a time.
+    pub(crate) fn next_step(
+        &self,
+        tokens: &Array2<i64>,
+        past: &CoherePastKv,
+        audio: &DecoderAudio,
+    ) -> Result<Step> {
         if past.past_decoder_len() == 0 {
             return Err(Error::Model(
                 "Cohere decoder: a later step needs the first step's cache".into(),
@@ -312,8 +329,8 @@ impl Cohere2Decoder {
         }
         let d = &self.device;
         guard("running the decoder", || match &self.model {
-            Decoder::Nano { next, .. } => nano_next_step(next, token, past, d),
-            Decoder::Full { next, .. } => full_next_step(next, token, past, d),
+            Decoder::Nano { next, .. } => nano_next_step(next, tokens, past, audio, d),
+            Decoder::Full { next, .. } => full_next_step(next, tokens, past, audio, d),
         })?
     }
 }

@@ -1,3 +1,4 @@
+use crate::batch::SUBSAMPLING;
 use crate::error::{Error, Result};
 use ndarray::Array2;
 use std::path::Path;
@@ -128,6 +129,11 @@ impl ParakeetDecoder {
         hop_length: usize,
         sample_rate: usize,
     ) -> Result<TranscriptionResult> {
+        self.to_text(&self.best_tokens(logits), hop_length, sample_rate)
+    }
+
+    // Best token of each frame, collapsed: (token, first frame, end frame)
+    pub(crate) fn best_tokens(&self, logits: &Array2<f32>) -> Vec<(u32, usize, usize)> {
         let time_steps = logits.shape()[0];
 
         let mut token_ids_with_frames = Vec::new();
@@ -144,54 +150,43 @@ impl ParakeetDecoder {
         }
 
         // CTC collapse with frame tracking
-        let collapsed_with_frames = self.ctc_collapse_with_frames(&token_ids_with_frames);
+        self.ctc_collapse_with_frames(&token_ids_with_frames)
+    }
 
-        // Extract just token IDs for decoding
-        let token_ids: Vec<u32> = collapsed_with_frames.iter().map(|(id, _, _)| *id).collect();
+    // Text and timestamps of collapsed tokens
+    pub(crate) fn to_text(
+        &self,
+        tokens: &[(u32, usize, usize)],
+        hop_length: usize,
+        sample_rate: usize,
+    ) -> Result<TranscriptionResult> {
+        let token_ids: Vec<u32> = tokens.iter().map(|(id, _, _)| *id).collect();
+        let decode = |ids: &[u32]| {
+            self.tokenizer
+                .decode(ids, true)
+                .map_err(|e| Error::Tokenizer(format!("Failed to decode: {e}")))
+        };
+        // One output frame is 8 feature frames
+        let seconds = |frame: usize| (frame * SUBSAMPLING * hop_length) as f32 / sample_rate as f32;
 
-        // Decode full text
-        let full_text = self
-            .tokenizer
-            .decode(&token_ids, true)
-            .map_err(|e| Error::Tokenizer(format!("Failed to decode: {e}")))?;
-
-        // Progressive decode to detect word boundaries
-        // BPE tokenizers only add spaces when decoding sequences, not individual tokens
+        // BPE tokenizers only add spaces when decoding sequences, not individual tokens, so
+        // decode each token after the one before it and keep what it added
         let mut timed_tokens = Vec::new();
-        let mut prev_decode = String::new();
-
-        for (i, (_token_id, start_frame, end_frame)) in collapsed_with_frames.iter().enumerate() {
-            // Decode from start up to and including current token
-            let token_ids_so_far: Vec<u32> = collapsed_with_frames[0..=i]
-                .iter()
-                .map(|(id, _, _)| *id)
-                .collect();
-
-            if let Ok(curr_decode) = self.tokenizer.decode(&token_ids_so_far, true) {
-                // Find what this token added
-                let added_text = if curr_decode.len() > prev_decode.len() {
-                    &curr_decode[prev_decode.len()..]
-                } else {
-                    ""
-                };
-
-                if !added_text.is_empty() {
-                    let start_time = (*start_frame * hop_length) as f32 / sample_rate as f32;
-                    let end_time = (*end_frame * hop_length) as f32 / sample_rate as f32;
-
-                    timed_tokens.push(TimedToken {
-                        text: added_text.to_string(),
-                        start: start_time,
-                        end: end_time,
-                    });
-                }
-
-                prev_decode = curr_decode;
+        for (i, &(_, start, end)) in tokens.iter().enumerate() {
+            let before = decode(&token_ids[i.saturating_sub(1)..i])?;
+            let both = decode(&token_ids[i.saturating_sub(1)..=i])?;
+            let added = both.get(before.len()..).unwrap_or("");
+            if !added.is_empty() {
+                timed_tokens.push(TimedToken {
+                    text: added.to_string(),
+                    start: seconds(start),
+                    end: seconds(end),
+                });
             }
         }
 
         Ok(TranscriptionResult {
-            text: full_text,
+            text: decode(&token_ids)?,
             tokens: timed_tokens,
         })
     }

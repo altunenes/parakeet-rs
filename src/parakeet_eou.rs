@@ -1,7 +1,9 @@
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 use crate::hotwords::Hotwords;
-use crate::model_eou::{EncoderCache, ParakeetEOUModel};
+use crate::model_eou::{
+    EncoderCache, ParakeetEOUModel, DECODER_LSTM_DIM, DECODER_LSTM_LAYERS,
+};
 use crate::nemotron::SentencePieceVocab;
 use ndarray::{s, Array2, Array3};
 use std::collections::VecDeque;
@@ -131,8 +133,8 @@ impl ParakeetEOU {
             eou_id: handle.eou_id,
             blank_penalty: 0.0,
             encoder_cache: EncoderCache::new(),
-            state_h: Array3::zeros((1, 1, 640)),
-            state_c: Array3::zeros((1, 1, 640)),
+            state_h: Array3::zeros((DECODER_LSTM_LAYERS, 1, DECODER_LSTM_DIM)),
+            state_c: Array3::zeros((DECODER_LSTM_LAYERS, 1, DECODER_LSTM_DIM)),
             last_token: Array2::from_elem((1, 1), handle.blank_id),
             audio_buffer: VecDeque::with_capacity(buffer_size_samples),
             buffer_size_samples,

@@ -724,10 +724,30 @@ def cohere2_encoder_patches(model):
     return unshare_small_constants(prune(default_patches(rotary_to_basic_ops(model))))
 
 
+def reads_input(graph, name, wanted):
+    """Whether tensor `name` is computed from the graph input `wanted`."""
+    produced = {o: n for n in graph.node for o in n.output}
+    todo, seen = [name], set()
+    while todo:
+        name = todo.pop()
+        if name == wanted:
+            return True
+        if name in produced and name not in seen:
+            seen.add(name)
+            todo += produced[name].input
+    return False
+
+
+def is_self_attention(graph, node):
+    """An Attention node with the causal mask, not the one over the audio."""
+    return node.op_type == "Attention" and len(node.input) > 3 and node.input[3] and not reads_input(graph, node.input[3], "encoder_attention_mask")
+
+
 def cohere2_first_step_patches(model):
     """The decoder's first step: the prompt with an empty cache (burn cannot handle zero-length
     tensors). Each cache Concat(past, new) becomes new, the past length a constant 0, and the
-    causal mask (with no past, the plain square one) Attention's is_causal."""
+    causal mask (with no past, the plain square one) Attention's is_causal. The mask over the
+    audio stays."""
     graph = model.graph
     past = {i.name: i for i in graph.input if i.name.startswith("past_key_values.")}
     renamed = {}
@@ -740,10 +760,17 @@ def cohere2_first_step_patches(model):
             dims = [d.dim_value for d in past[node.input[0]].type.tensor_type.shape.dim]
             dims[2] = 0
             attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
-            dims = dims[attrs.get("start", 0) : attrs.get("end", len(dims))]
+            start, end = attrs.get("start", 0), attrs.get("end", len(dims))
+            if start == 0:
+                # the batch size: the tokens have it too
+                assert end == 1, f"{node.name}: reads the batch size with other sizes"
+                node.input[0] = "input_ids"
+                nodes.append(node)
+                continue
+            dims = dims[start:end]
             graph.initializer.append(numpy_helper.from_array(np.array(dims, np.int64), node.output[0]))
             continue
-        if node.op_type == "Attention" and len(node.input) > 3 and node.input[3]:
+        if is_self_attention(graph, node):
             del node.input[3:]
             kept = [a for a in node.attribute if a.name != "is_causal"]
             del node.attribute[:]
@@ -761,8 +788,8 @@ def cohere2_first_step_patches(model):
 
 
 def cohere2_next_step_patches(model):
-    """The decoder's later steps: one token (checked in Rust), which attends to every key, so no
-    mask; the cross-attention cache is the first step's, so Concat(past, new) becomes past and the
+    """The decoder's later steps: one token (checked in Rust), which attends to every earlier one, so
+    no causal mask; the cross-attention cache is the first step's, so Concat(past, new) becomes past and the
     encoder states and the encoder cache outputs go away."""
     graph = model.graph
     renamed = {}
@@ -771,7 +798,7 @@ def cohere2_next_step_patches(model):
         if node.op_type == "Concat" and node.input[0].startswith("past_key_values.") and ".encoder." in node.input[0]:
             renamed[node.output[0]] = node.input[0]
             continue
-        if node.op_type == "Attention" and len(node.input) > 3 and node.input[3]:
+        if is_self_attention(graph, node):
             del node.input[3:]
         nodes.append(node)
     for node in nodes:

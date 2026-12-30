@@ -47,26 +47,22 @@ pub trait Transcriber {
         self.transcribe_samples(audio, spec.sample_rate, spec.channels, mode)
     }
 
-    /// Transcribes multiple audio files in batch.
+    /// Transcribe several clips that share a sample rate and channel count. Returns one result
+    /// per clip, in order.
     ///
-    /// # Arguments
-    ///
-    /// * `audio_paths`: A slice of paths to the audio files that need to be transcribed.
-    /// * `mode` - Optional timestamp output mode (Tokens, Words, or Sentences)
-    ///
-    /// # Returns
-    ///
-    /// This function returns a `TranscriptionResult` which includes the transcribed text along with timestamps at the requested level.
-    fn transcribe_file_batch<P: AsRef<Path>>(
+    /// Models that can batch run up to
+    /// [`with_max_batch_size`](crate::ExecutionConfig::with_max_batch_size) clips at once, the
+    /// others go one by one.
+    fn transcribe_batch(
         &mut self,
-        audio_paths: &[P],
+        clips: Vec<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
         mode: Option<TimestampMode>,
-    ) -> Result<Vec<TranscriptionResult>> {
-        let mut results = Vec::with_capacity(audio_paths.len());
-        for path in audio_paths {
-            let result = self.transcribe_file(path, mode)?;
-            results.push(result);
-        }
-        Ok(results)
+    ) -> Vec<Result<TranscriptionResult>> {
+        clips
+            .into_iter()
+            .map(|audio| self.transcribe_samples(audio, sample_rate, channels, mode))
+            .collect()
     }
 }

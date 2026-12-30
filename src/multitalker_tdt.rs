@@ -1,13 +1,13 @@
 //! Per-speaker transcripts, overlaps included: parakeet-tdt-0.6b-v3 with speaker kernels.
-//! Sortformer says who speaks when, then TDT runs once per speaker in ~20 s chunks.
+//! Sortformer says who speaks when, then TDT runs once per speaker in ~20 s chunks. With
+//! `with_max_batch_size` those runs share batches.
 
 use crate::decoder::TimedToken;
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
-use crate::parakeet_tdt::ParakeetTDT;
+use crate::parakeet_tdt::{Job, ParakeetTDT};
 use crate::sortformer::{DiarizationConfig, Sortformer, SpeakerSegment};
 use crate::timestamps::TimestampMode;
-use crate::transcriber::Transcriber;
 use std::path::Path;
 
 const SAMPLE_RATE: usize = 16_000;
@@ -122,7 +122,9 @@ impl MultitalkerTDT {
         let min_frames = self.config.min_speech_seconds * SAMPLE_RATE as f32 / FRAME_SAMPLES as f32;
         let edges = chunk_edges(audio.len(), segments, chunk);
         let gate = self.model.has_speaker_gate();
-        let mut utterances = Vec::new();
+        let mut jobs = Vec::new();
+        // speaker and start sample of each job
+        let mut sources = Vec::new();
         for pair in edges.windows(2) {
             let (start, end) = (pair[0], pair[1]);
             if end - start < SAMPLE_RATE / 2 {
@@ -139,7 +141,6 @@ impl MultitalkerTDT {
             // which is a bit better on single speaker speech.
             let single = active.len() == 1 && gate;
             for &i in &active {
-                let speaker = speakers[i];
                 let targets = if single {
                     None
                 } else {
@@ -151,22 +152,27 @@ impl MultitalkerTDT {
                         .collect();
                     Some((masks[i].clone(), others))
                 };
-                self.model.set_speaker_targets(targets);
-                let result = self.model.transcribe_samples(
-                    audio[start..end].to_vec(),
-                    SAMPLE_RATE as u32,
-                    1,
-                    Some(TimestampMode::Words),
-                );
-                self.model.set_speaker_targets(None);
-                let offset = start as f32 / SAMPLE_RATE as f32;
-                let words = result?.tokens.into_iter().map(|w| TimedToken {
-                    start: w.start + offset,
-                    end: w.end + offset,
-                    text: w.text,
+                sources.push((speakers[i], start));
+                jobs.push(Job {
+                    audio: audio[start..end].to_vec(),
+                    targets,
                 });
-                utterances.extend(group(speaker, words, self.config.max_gap_seconds));
             }
+        }
+
+        let mut utterances = Vec::new();
+        let mode = TimestampMode::Words;
+        let results = self
+            .model
+            .transcribe_jobs(jobs, SAMPLE_RATE as u32, None, mode);
+        for ((speaker, start), result) in sources.into_iter().zip(results) {
+            let offset = start as f32 / SAMPLE_RATE as f32;
+            let words = result?.tokens.into_iter().map(|w| TimedToken {
+                start: w.start + offset,
+                end: w.end + offset,
+                text: w.text,
+            });
+            utterances.extend(group(speaker, words, self.config.max_gap_seconds));
         }
         utterances.sort_by(|a, b| a.start.total_cmp(&b.start));
         Ok(utterances)

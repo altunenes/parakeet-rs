@@ -1,9 +1,10 @@
+use crate::batch;
 #[cfg(feature = "burn")]
 use crate::burn_backend::ctc::CtcModel;
 use crate::config::ModelConfig;
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
-use ndarray::Array2;
+use ndarray::{Array2, Array3, s};
 #[cfg(feature = "ort")]
 use ort::session::Session;
 use std::path::Path;
@@ -11,6 +12,7 @@ use std::path::Path;
 pub struct ParakeetModel {
     backend: Backend,
     config: ModelConfig,
+    limits: batch::Limits,
 }
 
 /// The model, on whichever backend its execution configuration selects.
@@ -34,6 +36,7 @@ impl ParakeetModel {
 
         // Use default config (hardcoded constants for Parakeet-CTC-0.6b: please see: json files https://huggingface.co/onnx-community/parakeet-ctc-0.6b-ONNX/tree/main)
         let config = ModelConfig::default();
+        let limits = batch::Limits::new(&exec_config);
 
         #[cfg(feature = "burn")]
         if exec_config.execution_provider.is_burn() {
@@ -41,6 +44,7 @@ impl ParakeetModel {
             return Ok(Self {
                 backend: Backend::Burn(Box::new(model)),
                 config,
+                limits,
             });
         }
         #[cfg(feature = "ort")]
@@ -49,6 +53,7 @@ impl ParakeetModel {
             Ok(Self {
                 backend: Backend::Ort(session),
                 config,
+                limits,
             })
         }
         #[cfg(not(feature = "ort"))]
@@ -59,62 +64,69 @@ impl ParakeetModel {
             )))
         }
     }
+
+    /// Logits `[frames, vocab]` for features `[time, mels]`.
     pub fn forward(&mut self, features: Array2<f32>) -> Result<Array2<f32>> {
-        let batch_size = 1;
-        let time_steps = features.shape()[0];
-        let feature_size = features.shape()[1];
+        let mut logits = self.encode(&[&features])?;
+        Ok(logits.pop().expect("one output per clip"))
+    }
 
-        let input = features
-            .to_shape((batch_size, time_steps, feature_size))
-            .map_err(|e| Error::Model(format!("Failed to reshape input: {e}")))?
-            .to_owned();
+    /// Like [`Self::forward`], for several clips. Batched within the limits of the execution config.
+    pub(crate) fn run(&mut self, clips: &[Array2<f32>]) -> Vec<Result<Array2<f32>>> {
+        let vocab = self.config.vocab_size;
+        let mut results: Vec<_> = clips
+            .iter()
+            .map(|_| Ok(Array2::zeros((0, vocab))))
+            .collect();
+        let lengths: Vec<usize> = clips.iter().map(Array2::nrows).collect();
+        let order = batch::longest_first(&lengths);
+        let runs = batch::in_batches(&order, &lengths, self.limits, |group| {
+            self.encode(&group.iter().map(|&i| &clips[i]).collect::<Vec<_>>())
+        });
+        for (i, result) in runs {
+            results[i] = result;
+        }
+        results
+    }
 
-        let (shape_dims, data): (Vec<i64>, Vec<f32>) = match &mut self.backend {
+    /// One run over clips padded to the longest. Returns the logits without the padding.
+    fn encode(&mut self, clips: &[&Array2<f32>]) -> Result<Vec<Array2<f32>>> {
+        let time = clips.iter().map(|c| c.nrows()).max().unwrap_or(0);
+        let mels = clips.first().map_or(0, |c| c.ncols());
+        let mut input = Array3::<f32>::zeros((clips.len(), time, mels));
+        let mut mask = Array2::<i64>::zeros((clips.len(), time));
+        for (row, clip) in clips.iter().enumerate() {
+            input.slice_mut(s![row, ..clip.nrows(), ..]).assign(clip);
+            mask.slice_mut(s![row, ..clip.nrows()]).fill(1);
+        }
+
+        let logits = match &mut self.backend {
             #[cfg(feature = "ort")]
             Backend::Ort(session) => {
-                let attention_mask = Array2::<i64>::ones((batch_size, time_steps));
-
-                let input_value = ort::value::Value::from_array(input)?;
-                let attention_mask_value = ort::value::Value::from_array(attention_mask)?;
-
                 let outputs = session.run(ort::inputs!(
-                    "input_features" => input_value,
-                    "attention_mask" => attention_mask_value
+                    "input_features" => ort::value::Value::from_array(input)?,
+                    "attention_mask" => ort::value::Value::from_array(mask)?
                 ))?;
-
-                let logits_value = &outputs["logits"];
-                let (shape, data) = logits_value
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| Error::Model(format!("Failed to extract logits: {e}")))?;
-                (shape.to_vec(), data.to_vec())
+                crate::tensor_utils::extract_3d_f32(&outputs["logits"], "logits")?
             }
             #[cfg(feature = "burn")]
-            Backend::Burn(model) => {
-                let logits = model.run(input.view())?;
-                let shape = logits.shape().iter().map(|&d| d as i64).collect();
-                (shape, logits.into_raw_vec_and_offset().0)
-            }
+            Backend::Burn(model) => model.run(input.view(), mask)?,
         };
-        if shape_dims.len() != 3 {
+        if logits.shape()[0] != clips.len() {
             return Err(Error::Model(format!(
-                "Expected 3D logits, got shape: {shape_dims:?}"
+                "Expected logits for {} clips, got {}",
+                clips.len(),
+                logits.shape()[0]
             )));
         }
-
-        let batch_size = shape_dims[0] as usize;
-        let time_steps_out = shape_dims[1] as usize;
-        let vocab_size = shape_dims[2] as usize;
-
-        if batch_size != 1 {
-            return Err(Error::Model(format!(
-                "Expected batch size 1, got {batch_size}"
-            )));
-        }
-
-        let logits_2d = Array2::from_shape_vec((time_steps_out, vocab_size), data)
-            .map_err(|e| Error::Model(format!("Failed to create array: {e}")))?;
-
-        Ok(logits_2d)
+        Ok(logits
+            .outer_iter()
+            .zip(clips)
+            .map(|(row, clip)| {
+                let frames = clip.nrows().div_ceil(batch::SUBSAMPLING).min(row.nrows());
+                row.slice(s![..frames, ..]).to_owned()
+            })
+            .collect())
     }
 
     pub fn config(&self) -> &ModelConfig {

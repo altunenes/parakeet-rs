@@ -6,7 +6,7 @@ use super::generated::{
     unified_multi_encoder_weights,
 };
 use super::{array3, guard, ints, onnx, tensor3, vec_f32, vec_i64};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::execution::ExecutionProvider;
 use burn::tensor::Device;
 use ndarray::{Array1, Array3, ArrayView3};
@@ -54,28 +54,29 @@ impl UnifiedEncoder {
         matches!(self.model, Encoder::Multilingual(_))
     }
 
-    /// `features` is `[1, n_mels, time]`; returns the encoder output `[1, dim, frames]` and the
-    /// number of valid frames. `prompt` is the language id, ignored by the English model.
-    pub(crate) fn run(&self, features: ArrayView3<f32>, prompt: i64) -> Result<(Array3<f32>, i64)> {
-        let time = features.dim().2;
+    /// `features` is `[batch, n_mels, time]`, `lengths` the frames of each clip; returns the
+    /// encoder output `[batch, dim, frames]` and the valid frames of each. `prompt` is the
+    /// language id, ignored by the English model.
+    pub(crate) fn run(
+        &self,
+        features: ArrayView3<f32>,
+        lengths: Vec<i64>,
+        prompt: i64,
+    ) -> Result<(Array3<f32>, Vec<i64>)> {
+        let batch = lengths.len();
         let (out, len) = guard("running the Unified encoder", || {
             let d = &self.device;
             let (out, len) = match &self.model {
-                Encoder::English(m) => {
-                    m.forward(tensor3(features, d), ints(vec![time as i64], [1], d))
-                }
+                Encoder::English(m) => m.forward(tensor3(features, d), ints(lengths, [batch], d)),
                 Encoder::Multilingual(m) => m.forward(
                     tensor3(features, d),
-                    ints(vec![time as i64], [1], d),
-                    ints(vec![prompt], [1], d),
+                    ints(lengths, [batch], d),
+                    ints(vec![prompt; batch], [batch], d),
                 ),
             };
             (array3(out), vec_i64(len))
         })?;
-        let len = *len?
-            .first()
-            .ok_or_else(|| Error::Model("empty encoder length".into()))?;
-        Ok((out?, len))
+        Ok((out?, len?))
     }
 }
 
@@ -104,20 +105,25 @@ impl UnifiedDecoderJoint {
         Ok(Self { model, device })
     }
 
-    /// One decoder/joint step: flat logits and the new LSTM states.
+    /// One decoder/joint step for encoder frames `[batch, dim, 1]` and one token per clip: logits,
+    /// clip after clip, and the new LSTM states.
     pub(crate) fn step(
         &self,
-        frame: ArrayView3<f32>,
-        token: i32,
+        frames: ArrayView3<f32>,
+        tokens: &[i32],
         state_1: ArrayView3<f32>,
         state_2: ArrayView3<f32>,
     ) -> Result<(Array1<f32>, Array3<f32>, Array3<f32>)> {
         guard("running the Unified decoder/joint", || {
             let d = &self.device;
             let args = (
-                tensor3(frame, d),
-                ints(vec![i64::from(token)], [1, 1], d),
-                ints(vec![1], [1], d),
+                tensor3(frames, d),
+                ints(
+                    tokens.iter().map(|&t| i64::from(t)).collect(),
+                    [tokens.len(), 1],
+                    d,
+                ),
+                ints(vec![1; tokens.len()], [tokens.len()], d),
                 tensor3(state_1, d),
                 tensor3(state_2, d),
             );

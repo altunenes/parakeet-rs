@@ -8,6 +8,7 @@ use super::generated::{
 use super::{array3, guard, ints, onnx, tensor3, vec_f32, vec_i64};
 use crate::error::{Error, Result};
 use crate::execution::ExecutionProvider;
+use crate::model_tdt::SpeakerMasks;
 use burn::tensor::Device;
 use ndarray::{Array3, ArrayView3};
 use std::path::Path;
@@ -47,58 +48,37 @@ impl TdtEncoder {
         !matches!(self.model, EncoderModel::Plain(_))
     }
 
-    /// `features` is `[1, n_mels, time]`; returns the encoder output `[1, dim, frames]` and the
-    /// number of valid frames. `speakers`: (speaker, everyone else) activity, multitalker only.
+    /// `features` is `[batch, n_mels, time]`, `lengths` the frames of each clip; returns the
+    /// encoder output `[batch, dim, frames]` and the valid frames of each. `masks`: multitalker
+    /// only.
     pub(crate) fn run(
         &self,
         features: Array3<f32>,
-        speakers: Option<&(Vec<f32>, Vec<f32>)>,
-    ) -> Result<(Array3<f32>, i64)> {
-        let time = features.dim().2;
-        let audio = tensor3(features.view(), &self.device);
-        let length = ints(vec![time as i64], [1], &self.device);
-        let (out, len) = match &self.model {
-            EncoderModel::Plain(model) => {
-                if speakers.is_some() {
-                    return Err(Error::Config(
-                        "speaker targets need a multitalker TDT encoder (spk_targets input)".into(),
-                    ));
-                }
-                guard("running the encoder", || {
-                    let (out, len) = model.forward(audio, length);
-                    (array3(out), vec_i64(len))
-                })?
-            }
-            #[cfg(feature = "sortformer")]
-            EncoderModel::Multitalker(model) => {
-                let frames = (time - 1) / 8 + 1;
-                let (spk, bg) = match speakers {
-                    Some((spk, bg)) => (stretch(spk, frames), stretch(bg, frames)),
-                    None => (vec![1.0; frames], vec![0.0; frames]),
-                };
-                let mask = |m: Vec<f32>| {
-                    burn::tensor::Tensor::<2>::from_data(
-                        burn::tensor::TensorData::new(m, [1, frames]),
-                        &self.device,
-                    )
-                };
-                let (spk, bg) = (mask(spk), mask(bg));
-                // Gate 0 turns the speaker parts off: no targets runs the plain base model.
-                let on = if speakers.is_some() { 1.0 } else { 0.0 };
-                let gate = burn::tensor::Tensor::<1>::from_data(
-                    burn::tensor::TensorData::new(vec![on], [1]),
-                    &self.device,
-                );
-                guard("running the encoder", || {
-                    let (out, len) = model.forward(audio, length, spk, bg, gate);
-                    (array3(out), vec_i64(len))
-                })?
-            }
-        };
-        let len = *len?
-            .first()
-            .ok_or_else(|| Error::Model("empty encoder length".into()))?;
-        Ok((out?, len))
+        lengths: Vec<i64>,
+        masks: Option<SpeakerMasks>,
+    ) -> Result<(Array3<f32>, Vec<i64>)> {
+        guard("running the encoder", || {
+            let device = &self.device;
+            let batch = lengths.len();
+            let audio = tensor3(features.view(), device);
+            let length = ints(lengths, [batch], device);
+            let (out, len) = match (&self.model, masks) {
+                (EncoderModel::Plain(model), None) => model.forward(audio, length),
+                #[cfg(feature = "sortformer")]
+                (EncoderModel::Multitalker(model), Some(masks)) => model.forward(
+                    audio,
+                    length,
+                    super::tensor2(masks.speaker.view(), device),
+                    super::tensor2(masks.others.view(), device),
+                    burn::tensor::Tensor::<1>::from_data(
+                        burn::tensor::TensorData::new(masks.gate, [batch]),
+                        device,
+                    ),
+                ),
+                _ => return Err(Error::Model("speaker masks don't match the encoder".into())),
+            };
+            Ok((array3(out)?, vec_i64(len)?))
+        })?
     }
 }
 
@@ -128,18 +108,9 @@ fn load_multitalker(_: &onnx::OnnxFile, _: &Device) -> Result<EncoderModel> {
     ))
 }
 
-/// `mask` stretched to `frames` values, nearest earlier frame (what the ONNX export's Resize does).
-#[cfg(feature = "sortformer")]
-fn stretch(mask: &[f32], frames: usize) -> Vec<f32> {
-    if mask.is_empty() {
-        return vec![0.0; frames];
-    }
-    (0..frames).map(|i| mask[i * mask.len() / frames]).collect()
-}
-
 /// Output of one decoder/joint step.
 pub(crate) struct JointStep {
-    /// Token logits followed by duration logits.
+    /// Token logits followed by duration logits, clip after clip.
     pub logits: Vec<f32>,
     pub state_h: Array3<f32>,
     pub state_c: Array3<f32>,
@@ -175,21 +146,25 @@ impl TdtDecoderJoint {
         Ok(Self { model, device })
     }
 
-    /// One decoder/joint step for a single encoder frame `[1, dim, 1]`, the previous token, and
-    /// the LSTM state `[2, 1, 640]` (h and c).
+    /// One decoder/joint step for encoder frames `[batch, dim, 1]`, the previous token of each
+    /// clip, and the LSTM states `[2, batch, 640]` (h and c).
     pub(crate) fn step(
         &self,
-        frame: ArrayView3<f32>,
-        token: i32,
+        frames: ArrayView3<f32>,
+        tokens: &[i32],
         state_h: &Array3<f32>,
         state_c: &Array3<f32>,
     ) -> Result<JointStep> {
         guard("running the decoder/joint", || {
             let device = &self.device;
             let (logits, _, h, c) = self.model.forward(
-                tensor3(frame, device),
-                ints(vec![i64::from(token)], [1, 1], device),
-                ints(vec![1], [1], device),
+                tensor3(frames, device),
+                ints(
+                    tokens.iter().map(|&t| i64::from(t)).collect(),
+                    [tokens.len(), 1],
+                    device,
+                ),
+                ints(vec![1; tokens.len()], [tokens.len()], device),
                 tensor3(state_h.view(), device),
                 tensor3(state_c.view(), device),
             );
@@ -215,17 +190,4 @@ fn joint_output_size(file: &onnx::OnnxFile) -> Result<usize> {
         ));
     };
     Ok(file.dims(key)?.iter().product())
-}
-
-#[cfg(all(test, feature = "sortformer"))]
-mod stretch_tests {
-    use super::stretch;
-
-    #[test]
-    fn nearest_earlier_frame() {
-        assert_eq!(stretch(&[1.0, 0.0], 4), [1.0, 1.0, 0.0, 0.0]);
-        assert_eq!(stretch(&[1.0], 3), [1.0, 1.0, 1.0]);
-        assert_eq!(stretch(&[1.0, 0.0, 1.0, 0.0], 2), [1.0, 1.0]);
-        assert_eq!(stretch(&[], 2), [0.0, 0.0]);
-    }
 }
