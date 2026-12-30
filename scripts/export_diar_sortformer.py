@@ -126,18 +126,18 @@ def onnx_forward(self, chunk, chunk_lengths, spkcache, spkcache_lengths, fifo, f
 
 model.forward = types.MethodType(onnx_forward, model)
 
-batch_size = 1
+batch_size = 2
 subsampling = model.encoder.subsampling_factor
 feat_dim = model.encoder._feat_in
 emb_dim = model.sortformer_modules.fc_d_model
 chunk_frames = (model.sortformer_modules.chunk_left_context + args.chunk_len + args.right_context) * subsampling
 
 chunk = torch.randn(batch_size, chunk_frames, feat_dim)
-chunk_lengths = torch.tensor([chunk_frames], dtype=torch.long)
+chunk_lengths = torch.full((batch_size,), chunk_frames, dtype=torch.long)
 spkcache = torch.randn(batch_size, args.spkcache_len, emb_dim)
-spkcache_lengths = torch.tensor([args.spkcache_len // 2], dtype=torch.long)
+spkcache_lengths = torch.full((batch_size,), args.spkcache_len // 2, dtype=torch.long)
 fifo = torch.randn(batch_size, args.fifo_len, emb_dim)
-fifo_lengths = torch.tensor([args.fifo_len // 2], dtype=torch.long)
+fifo_lengths = torch.full((batch_size,), args.fifo_len // 2, dtype=torch.long)
 input_example = (chunk, chunk_lengths, spkcache, spkcache_lengths, fifo, fifo_lengths)
 
 print(f"  chunk:    {tuple(chunk.shape)}")
@@ -154,11 +154,11 @@ onnx_export.export(
     output_names=["preds_diar", "preds_hires", "chunk_pre_encode_embs", "chunk_pre_encode_lengths"],
     dynamic_axes={
         "chunk": {0: "batch", 1: "time_chunk"},
+        "chunk_lengths": {0: "batch"},
         "spkcache": {0: "batch", 1: "time_cache"},
+        "spkcache_lengths": {0: "batch"},
         "fifo": {0: "batch", 1: "time_fifo"},
-        "preds_diar": {0: "batch", 1: "time_out_diar"},
-        "preds_hires": {0: "batch", 1: "time_out_hires"},
-        "chunk_pre_encode_embs": {0: "batch", 1: "time_pre_encode"},
+        "fifo_lengths": {0: "batch"},
     },
 )
 model_onnx = onnx.load(raw_path)

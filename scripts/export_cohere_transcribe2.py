@@ -2,19 +2,26 @@
 #
 # The model is loaded with transformers (CohereAsrV2ForConditionalGeneration) in fp32 and written
 # in the usual encoder / merged decoder layout of Hugging Face ONNX exports:
-#   encoder_model.onnx           input_features [1, frames, 128] -> last_hidden_state [1, T, 1024]
+#   encoder_model.onnx           input_features [batch, frames, 128], attention_mask
+#                                [batch, frames] (1 for audio, 0 for padding)
+#                                -> last_hidden_state [batch, T, 1024]
 #                                (the encoder and the projection to the decoder's width), and
 #                                word_timestamp_hidden_states, word_boundary_hidden_states
-#                                [1, T, encoder width]: the outputs of the two encoder blocks the
-#                                alignment heads read, before the final norm
+#                                [batch, T, encoder width]: the outputs of the two encoder blocks
+#                                the alignment heads read, before the final norm
 #   decoder_model_merged.onnx    input_ids, position_ids, encoder_hidden_states,
-#                                past_key_values.N.{decoder,encoder}.{key,value}
-#                                -> logits [1, 1, vocab] (last position), present.N.*
+#                                encoder_attention_mask [batch, T], the valid encoder frames
+#                                (on every step), past_key_values.N.{decoder,encoder}.{key,value}
+#                                -> logits [batch, 1, vocab] (last position), present.N.*
 #   alignment_head.onnx          word_timestamp_hidden_states, word_boundary_hidden_states,
 #                                input_features -> word_timestamp_logits [1, T, CTC classes],
 #                                word_boundary_logits [1, frames, 2]
 #                                (CohereAsrV2AlignmentHead, for word timestamps; always fp32)
 #   tokenizer.json, alignment_tokenizer.json
+#
+# Clips in a batch are padded at the end. A clip of `n` frames has ceil(n / 8) valid encoder frames.
+# If you pad `encoder_hidden_states` yourself, use any value but 0: the decoder normalizes each
+# frame, and an all-zero one gives NaN even when it's masked.
 #
 # The decoder has no If node. The cross-attention cache is the past one with the keys and values
 # of `encoder_hidden_states` appended, and present.N.encoder.* holds only the appended part. So the
@@ -63,6 +70,15 @@ args = parser.parse_args()
 torch.set_grad_enabled(False)
 
 
+def save(raw, path, data_file):
+    """Move a raw export to its final file. The full model's encoder is 8 GB, so the raw one is
+    deleted before the final one is written."""
+    exported = onnx.load(raw)
+    for name in os.listdir(os.path.dirname(raw)):
+        os.remove(os.path.join(os.path.dirname(raw), name))
+    onnx_export.save(exported, path, data_file)
+
+
 class Encoder(torch.nn.Module):
     def __init__(self, model):
         super().__init__()
@@ -71,17 +87,21 @@ class Encoder(torch.nn.Module):
         head_config = model.config.alignment_head_config
         self.head_layers = (head_config.word_timestamp_layer, head_config.word_boundary_layer)
 
-    def forward(self, input_features):
-        # CohereAsrV2Encoder.forward without padding. Traced, create_bidirectional_mask builds a
-        # full mask even when there is no padding, through as_strided, which the ONNX exporter
-        # can't convert.
+    def forward(self, input_features, attention_mask):
+        # CohereAsrV2Encoder.forward with the attention mask written out: create_bidirectional_mask
+        # goes through as_strided, which the ONNX exporter can't convert.
         encoder = self.encoder
-        hidden = encoder.subsampler(input_features)
-        position_ids = torch.arange(hidden.shape[1])[None]
+        hidden = encoder.subsampler(input_features, attention_mask)
+        frames = (attention_mask.sum(-1) + 7) // 8
+        # [batch, 1, 1, T] for the convolutions, and [batch, 1, T, T] for attention: ONNX Runtime's
+        # Attention doesn't broadcast the query axis
+        conv_mask = (torch.arange(hidden.shape[1])[None] < frames[:, None])[:, None, None]
+        mask = conv_mask.expand(-1, -1, hidden.shape[1], -1)
+        position_ids = torch.arange(hidden.shape[1])[None].expand(hidden.shape[0], -1)
         position_embeddings = encoder.rotary_emb(hidden, position_ids)
         outputs = []
         for layer in encoder.layers:
-            hidden = layer(hidden, position_embeddings=position_embeddings)
+            hidden = layer(hidden, attention_mask=mask, conv_mask=conv_mask, position_embeddings=position_embeddings)
             outputs.append(hidden)
         heads = self.head_layers
         return self.projector(encoder.out_norm(hidden)), outputs[heads[0]], outputs[heads[1]]
@@ -132,7 +152,7 @@ class Decoder(torch.nn.Module):
         # over head_dim, the last axis either way.
         return x.view(x.shape[0], x.shape[1], heads, self.head_dim).transpose(1, 2)
 
-    def forward(self, input_ids, position_ids, encoder_hidden_states, past):
+    def forward(self, input_ids, position_ids, encoder_hidden_states, encoder_attention_mask, past):
         hidden = self.embed_tokens(input_ids)
         cos, sin = self.rotary_emb(hidden, position_ids)
         steps = input_ids.shape[1]
@@ -141,6 +161,7 @@ class Decoder(torch.nn.Module):
         query_pos = torch.arange(steps) + past_len
         key_pos = torch.arange(past_len + steps)
         causal = key_pos[None, :] <= query_pos[:, None]
+        audio = encoder_attention_mask.bool()[:, None, None].expand(-1, -1, steps, -1)
 
         present = []
         for i, layer in enumerate(self.layers):
@@ -167,7 +188,7 @@ class Decoder(torch.nn.Module):
             new_ev = self.split(cross.v_proj(encoder_hidden_states), self.heads)
             ek = torch.cat([past_ek, new_ek], dim=2)
             ev = torch.cat([past_ev, new_ev], dim=2)
-            out = F.scaled_dot_product_attention(q, ek, ev, scale=cross.scaling)
+            out = F.scaled_dot_product_attention(q, ek, ev, attn_mask=audio, scale=cross.scaling)
             hidden = hidden + cross.o_proj(out.transpose(1, 2).reshape(hidden.shape))
 
             hidden = hidden + layer.mlp(layer.final_layernorm(hidden))
@@ -195,7 +216,14 @@ inputs = processor.apply_transcription_request(audio[: 16000 * 30], language="en
 valid = int(inputs["attention_mask"][0].sum())
 # contiguous: the feature extractor returns a transposed view, whose strides would be traced
 features = inputs["input_features"][:1, :valid].contiguous()
+mask = torch.ones(1, valid, dtype=torch.int64)
 prompt = inputs["decoder_input_ids"][:1]
+# Two clips, the second one padded: torch.export fixes a batch axis of size 1.
+short = valid * 2 // 3
+batch_mask = mask.repeat(2, 1)
+batch_mask[1, short:] = 0
+batch_features = features.repeat(2, 1, 1) * batch_mask[:, :, None]
+batch_encoder_mask = (torch.arange((valid + 7) // 8)[None] < (batch_mask.sum(-1, keepdim=True) + 7) // 8).long()
 
 cache_names, present_names = [], []
 for i in range(layers):
@@ -219,14 +247,14 @@ with tempfile.TemporaryDirectory() as tmp:
     print("exporting the encoder")
     raw = os.path.join(tmp, "encoder.onnx")
     onnx_export.export(
-        encoder, (features,), raw,
-        input_names=["input_features"], output_names=["last_hidden_state", *head_outputs],
-        dynamic_axes={"input_features": [1]},
+        encoder, (batch_features, batch_mask), raw,
+        input_names=["input_features", "attention_mask"], output_names=["last_hidden_state", *head_outputs],
+        dynamic_axes={"input_features": [0, 1], "attention_mask": [0, 1]},
     )
-    onnx_export.save(onnx.load(raw), encoder_path, "encoder_model.onnx_data")
+    save(raw, encoder_path, "encoder_model.onnx_data")
 
     print("exporting the alignment head")
-    _, timestamp_hidden, boundary_hidden = encoder(features)
+    _, timestamp_hidden, boundary_hidden = encoder(features, mask)
     raw = os.path.join(tmp, "alignment_head.onnx")
     onnx_export.export(
         head, (timestamp_hidden, boundary_hidden, features), raw,
@@ -234,42 +262,43 @@ with tempfile.TemporaryDirectory() as tmp:
         output_names=["word_timestamp_logits", "word_boundary_logits"],
         dynamic_axes={head_outputs[0]: [1], head_outputs[1]: [1], "input_features": [1]},
     )
-    onnx_export.save(onnx.load(raw), head_path, "alignment_head.onnx_data")
+    save(raw, head_path, "alignment_head.onnx_data")
 
     print("exporting the decoder")
     # Example sizes of at least 2 on every dynamic axis: torch.export fixes axes of size 0 or 1.
-    hidden = encoder(features)[0]
+    hidden = encoder(batch_features, batch_mask)[0]
     kv = dec_config.num_key_value_heads
     heads = dec_config.num_attention_heads
     example_past = []
     for _ in range(layers):
-        example_past += [torch.zeros(1, kv, 3, head_dim), torch.zeros(1, kv, 3, head_dim),
-                         torch.zeros(1, heads, 2, head_dim), torch.zeros(1, heads, 2, head_dim)]
+        example_past += [torch.zeros(2, kv, 3, head_dim), torch.zeros(2, kv, 3, head_dim),
+                         torch.zeros(2, heads, 2, head_dim), torch.zeros(2, heads, 2, head_dim)]
+    example_mask = torch.cat([torch.ones(2, 2, dtype=torch.int64), batch_encoder_mask], dim=1)
     raw = os.path.join(tmp, "decoder.onnx")
     # The caches are one tuple argument, so this doesn't go through onnx_export.export, which
     # takes one dynamic shape per forward argument. Same settings.
     auto = torch.export.Dim.AUTO
     torch.onnx.export(
         decoder,
-        (prompt[:, :2], torch.tensor([[3, 4]]), hidden, tuple(example_past)),
+        (prompt[:, :2].repeat(2, 1), torch.tensor([[3, 4]] * 2), hidden, example_mask, tuple(example_past)),
         raw,
-        input_names=["input_ids", "position_ids", "encoder_hidden_states", *cache_names],
+        input_names=["input_ids", "position_ids", "encoder_hidden_states", "encoder_attention_mask", *cache_names],
         output_names=["logits", *present_names],
-        dynamic_shapes=({1: auto}, {1: auto}, {1: auto}, tuple({2: auto} for _ in cache_names)),
+        dynamic_shapes=(*({0: auto, 1: auto} for _ in range(4)), tuple({0: auto, 2: auto} for _ in cache_names)),
         opset_version=onnx_export.OPSET,
         dynamo=True,
     )
     dims = {i.name: i.type.tensor_type.shape.dim for i in onnx.load(raw, load_external_data=False).graph.input}
-    axes = {"input_ids": 1, "position_ids": 1, "encoder_hidden_states": 1, **{name: 2 for name in cache_names}}
-    fixed = [name for name, axis in axes.items() if dims[name][axis].HasField("dim_value")]
+    axes = {name: 2 if name in cache_names else 1 for name in dims}
+    fixed = [name for name, axis in axes.items() for a in (0, axis) if dims[name][a].HasField("dim_value")]
     if fixed:
         raise RuntimeError(f"{fixed}: dynamic axes became fixed sizes in the export")
-    onnx_export.save(onnx.load(raw), decoder_path, "decoder_model_merged.onnx_data")
+    save(raw, decoder_path, "decoder_model_merged.onnx_data")
 
 # transformers' outputs for the check at the end. The model is freed before quantizing and
 # checking, which load the exported graphs: the full model is 8 GB in fp32.
 eos = model.config.eos_token_id
-expected_hidden = encoder(features)[0].numpy()
+expected_hidden = encoder(features, mask)[0].numpy()
 expected_alignment = model.generate(
     input_features=features, attention_mask=inputs["attention_mask"][:1, :valid], decoder_input_ids=prompt,
     do_sample=False, num_beams=1, return_alignment_logits=True,
@@ -308,22 +337,29 @@ if args.int8:
         )
 
 
-def greedy(session_encoder, session_decoder, features, prompt, steps):
-    """Greedy decode with the exported graphs; returns the token ids and the first step's logits."""
-    hidden = session_encoder.run(["last_hidden_state"], {"input_features": features})[0]
-    empty_hidden = np.zeros((1, 0, hidden.shape[2]), np.float32)
+def greedy(session_encoder, session_decoder, features, lengths, prompt, steps):
+    """Greedy decode of a batch with the exported graphs; returns the encoder output, the token ids
+    of each clip and the first step's logits."""
+    batch = len(lengths)
+    mask = (np.arange(features.shape[1])[None] < np.array(lengths)[:, None]).astype(np.int64)
+    hidden = session_encoder.run(["last_hidden_state"], {"input_features": features, "attention_mask": mask})[0]
+    frames = (np.array(lengths) + 7) // 8
+    encoder_mask = (np.arange(hidden.shape[1])[None] < frames[:, None]).astype(np.int64)
+    empty_hidden = np.zeros((batch, 0, hidden.shape[2]), np.float32)
     past = {}
     for i in range(layers):
         for part, h in (("decoder", kv), ("encoder", heads)):
             for kind in ("key", "value"):
-                past[f"past_key_values.{i}.{part}.{kind}"] = np.zeros((1, h, 0, head_dim), np.float32)
-    ids, tokens, first_logits = prompt, [], None
+                past[f"past_key_values.{i}.{part}.{kind}"] = np.zeros((batch, h, 0, head_dim), np.float32)
+    ids, first_logits = np.repeat(prompt, batch, axis=0), None
+    tokens, done = [[] for _ in lengths], [False] * batch
     for step in range(steps):
         start = past["past_key_values.0.decoder.key"].shape[2]
         out = session_decoder.run(None, {
             "input_ids": ids,
-            "position_ids": np.arange(start, start + ids.shape[1], dtype=np.int64)[None],
+            "position_ids": np.arange(start, start + ids.shape[1], dtype=np.int64)[None].repeat(batch, axis=0),
             "encoder_hidden_states": hidden if step == 0 else empty_hidden,
+            "encoder_attention_mask": encoder_mask,
             **past,
         })
         logits, present = out[0], dict(zip(present_names, out[1:]))
@@ -333,11 +369,13 @@ def greedy(session_encoder, session_decoder, features, prompt, steps):
             new = present[name.replace("past_key_values", "present")]
             if ".decoder." in name or step == 0:
                 past[name] = new
-        token = int(logits[0, -1].argmax())
-        if token == eos:
+        ids = logits[:, -1].argmax(-1).astype(np.int64)[:, None]
+        for clip, token in enumerate(ids[:, 0].tolist()):
+            done[clip] = done[clip] or token == eos
+            if not done[clip]:
+                tokens[clip].append(token)
+        if all(done):
             break
-        tokens.append(token)
-        ids = np.array([[token]], dtype=np.int64)
     return hidden, tokens, first_logits
 
 
@@ -346,12 +384,17 @@ variants = [("fp32", "")] + ([("int8", "_quantized")] if args.int8 else [])
 for label, suffix in variants:
     enc = ort.InferenceSession(os.path.join(args.output_dir, f"encoder_model{suffix}.onnx"), options, providers=["CPUExecutionProvider"])
     dec = ort.InferenceSession(os.path.join(args.output_dir, f"decoder_model_merged{suffix}.onnx"), options, providers=["CPUExecutionProvider"])
-    hidden, tokens, logits = greedy(enc, dec, features.numpy(), prompt.numpy(), len(expected) + 8)
+    hidden, (tokens,), logits = greedy(enc, dec, features.numpy(), [valid], prompt.numpy(), len(expected) + 8)
     print(f"{label}: encoder max abs diff {float(np.abs(hidden - expected_hidden).max()):.2e}, "
           f"first step logits max abs diff {float(np.abs(logits - expected_logits).max()):.2e}, "
           f"greedy tokens equal to transformers: {tokens == expected} ({len(tokens)} tokens)")
+    # the short clip alone and padded in a batch
+    alone, (short_tokens,), _ = greedy(enc, dec, features.numpy()[:, :short], [short], prompt.numpy(), len(expected) + 8)
+    both, batch_tokens, _ = greedy(enc, dec, batch_features.numpy(), [valid, short], prompt.numpy(), len(expected) + 8)
+    print(f"{label}: padded clip max abs diff {float(np.abs(both[1, :alone.shape[1]] - alone[0]).max()):.2e}, "
+          f"batch tokens equal to single clips: {batch_tokens == [tokens, short_tokens]}")
     head_session = ort.InferenceSession(head_path, options, providers=["CPUExecutionProvider"])
-    states = enc.run(head_outputs, {"input_features": features.numpy()})
+    states = enc.run(head_outputs, {"input_features": features.numpy(), "attention_mask": mask.numpy()})
     timestamp_logits, boundary_logits = head_session.run(
         None, {head_outputs[0]: states[0], head_outputs[1]: states[1], "input_features": features.numpy()}
     )
