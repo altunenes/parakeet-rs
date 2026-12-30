@@ -250,6 +250,26 @@ Favor names or terms ([TurboBias](https://arxiv.org/abs/2608.21343)), on every m
 model.set_hotwords(&["Javert", "TF-IDF"], 1.0); // alpha, see the docs for good values
 ```
 
+### Batching
+
+Off by default. On a GPU it makes many files, or one long file, faster:
+```rust
+let config = ExecutionConfig::new()
+    .with_environment(parakeet_rs::ort::init().build()?)
+    .with_execution_provider(ExecutionProvider::Cuda)
+    .with_max_batch_size(8)
+    .with_max_batch_seconds(90.0); // audio per batch: 90 fits a 6 GB GPU, raise it if you have more
+let mut parakeet = ParakeetTDT::from_pretrained("./tdt", Some(config))?;
+
+// a long file is cut in pieces that run together
+let result = parakeet.transcribe_file("meeting.wav", None)?;
+// many clips: one result per clip
+let results = parakeet.transcribe_batch(clips, 16000, 1, None);
+// same for diarization
+let results = diarizer.diarize_batch(clips, 16000, 1);
+```
+
+
 ## GPU and backends
 
 GPU with ONNX Runtime (falls back to CPU if it fails):
@@ -287,11 +307,7 @@ let mut parakeet = ParakeetTDT::from_pretrained("./tdt", Some(config))?;
 
 Other GPU features: `vulkan`, `burn-cuda` and `burn-rocm`. For burn on the CPU, `apple-amx` (Apple Silicon) or `x86-v4` (AVX-512) speed up matrix multiplication. See `examples/burn.rs`.
 
-## Notes
 
-- Audio: 16kHz mono WAV (16-bit PCM or 32-bit float)
-- CTC and TDT take up to about 4 to 5 minutes of audio. For longer files use a streaming model, Multitalker TDT, or split it
-- Token timestamps: CTC, TDT
 
 ## License
 
