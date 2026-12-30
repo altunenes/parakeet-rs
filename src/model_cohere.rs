@@ -1,3 +1,4 @@
+use crate::batch::{Limits, SUBSAMPLING};
 #[cfg(feature = "burn")]
 use crate::burn_backend::cohere2::{Cohere2AlignmentHead, Cohere2Decoder, Cohere2Encoder};
 use crate::error::{Error, Result};
@@ -5,8 +6,8 @@ use crate::execution::ModelConfig as ExecutionConfig;
 #[cfg(feature = "ort")]
 use crate::tensor_utils::{extract_3d_f32, extract_4d_f32};
 #[cfg(feature = "ort")]
-use ndarray::Axis;
-use ndarray::{Array1, Array2, Array3, Array4};
+use ndarray::ArrayView3;
+use ndarray::{Array2, Array3, Array4, Axis, s};
 #[cfg(feature = "ort")]
 use ort::session::Session;
 use std::path::{Path, PathBuf};
@@ -26,9 +27,9 @@ pub(crate) struct CacheLayout {
     pub(crate) head_dim: usize,
 }
 
-/// Encoder hidden states.
-/// Shape: `[batch=1, T_enc, HIDDEN_SIZE]`
+/// Encoder output of one clip, without padding.
 pub(crate) struct CohereEncoderOutput {
+    /// `[1, T_enc, HIDDEN_SIZE]`
     pub(crate) hidden_states: Array3<f32>,
     /// The outputs of the two encoder blocks the alignment head reads, when asked for.
     pub(crate) alignment: Option<AlignmentStates>,
@@ -50,7 +51,7 @@ pub(crate) struct AlignmentLogits {
 }
 
 /// Per-layer cache tensor for one of `{decoder, encoder}.{key, value}`.
-/// Shape: `[batch=1, heads, seq_len, head_dim]`.
+/// Shape: `[batch, heads, seq_len, head_dim]`.
 type LayerCache = Array4<f32>;
 
 /// Decoder `past_key_values` cache split into self-attention (`decoder_*`)
@@ -69,10 +70,48 @@ pub(crate) struct CoherePastKv {
     pub(crate) encoder_v: Arc<Vec<LayerCache>>,
 }
 
+/// The encoder output of the clips decoded together, padded to the longest.
+pub(crate) struct DecoderAudio {
+    /// `[batch, T_enc, HIDDEN_SIZE]`
+    pub(crate) hidden: Array3<f32>,
+    /// `[batch, T_enc]`, 1 for the frames that are not padding.
+    pub(crate) mask: Array2<i64>,
+}
+
+impl DecoderAudio {
+    pub(crate) fn new(clips: &[&CohereEncoderOutput]) -> Self {
+        let frames = |c: &CohereEncoderOutput| c.hidden_states.shape()[1];
+        let longest = clips.iter().map(|c| frames(c)).max().unwrap_or(0);
+        let width = clips.first().map_or(0, |c| c.hidden_states.shape()[2]);
+        // The padding is masked, but not zeros: the decoder divides by the norm of each frame, and
+        // the NaN would get through the mask.
+        let mut hidden = Array3::ones((clips.len(), longest, width));
+        let mut mask = Array2::zeros((clips.len(), longest));
+        for (row, clip) in clips.iter().enumerate() {
+            hidden
+                .slice_mut(s![row..row + 1, ..frames(clip), ..])
+                .assign(&clip.hidden_states);
+            mask.slice_mut(s![row, ..frames(clip)]).fill(1);
+        }
+        Self { hidden, mask }
+    }
+}
+
 impl CoherePastKv {
-    fn empty(layout: CacheLayout) -> Self {
-        let decoder = Array4::<f32>::zeros((1, layout.self_heads, 0, layout.head_dim));
-        let encoder = Array4::<f32>::zeros((1, layout.cross_heads, 0, layout.head_dim));
+    /// Keeps only the clips `rows`.
+    pub(crate) fn select(&mut self, rows: &[usize]) {
+        let select = |caches: &[LayerCache]| -> Vec<LayerCache> {
+            caches.iter().map(|c| c.select(Axis(0), rows)).collect()
+        };
+        self.decoder_k = select(&self.decoder_k);
+        self.decoder_v = select(&self.decoder_v);
+        self.encoder_k = Arc::new(select(&self.encoder_k));
+        self.encoder_v = Arc::new(select(&self.encoder_v));
+    }
+
+    fn empty(layout: CacheLayout, batch: usize) -> Self {
+        let decoder = Array4::<f32>::zeros((batch, layout.self_heads, 0, layout.head_dim));
+        let encoder = Array4::<f32>::zeros((batch, layout.cross_heads, 0, layout.head_dim));
         Self {
             decoder_k: vec![decoder.clone(); layout.layers],
             decoder_v: vec![decoder; layout.layers],
@@ -93,6 +132,8 @@ pub(crate) struct CohereModel {
     layout: CacheLayout,
     /// `alignment_head.onnx`, for word timestamps.
     alignment_head: Option<AlignmentHead>,
+    /// One clip at a time if the export has no `attention_mask` input.
+    pub(crate) limits: Limits,
 }
 
 /// The encoder graph, on whichever backend the execution configuration selects.
@@ -149,6 +190,7 @@ impl CohereModel {
                 decoder: Decoder::Burn(Box::new(decoder)),
                 layout,
                 alignment_head,
+                limits: Limits::new(&exec_config),
             });
         }
         #[cfg(feature = "ort")]
@@ -174,6 +216,10 @@ impl CohereModel {
                 .filter_map(|i| Some((i.name().to_string(), i.dtype().tensor_shape()?.to_vec())))
                 .collect();
             let layout = cache_layout(&inputs)?;
+            let mut limits = Limits::new(&exec_config);
+            if !has_input(&encoder, "attention_mask") {
+                limits.clips = 1;
+            }
 
             let alignment_head = match Self::find_file(model_dir, &["alignment_head.onnx"]) {
                 Ok(path) => Some(AlignmentHead::Ort(exec_config.build_session(&path)?)),
@@ -185,6 +231,7 @@ impl CohereModel {
                 decoder: Decoder::Ort(decoder),
                 layout,
                 alignment_head,
+                limits,
             })
         }
         #[cfg(not(feature = "ort"))]
@@ -197,8 +244,8 @@ impl CohereModel {
     }
 
     /// The cache before the first decoder step.
-    pub(crate) fn empty_cache(&self) -> CoherePastKv {
-        CoherePastKv::empty(self.layout)
+    pub(crate) fn empty_cache(&self, batch: usize) -> CoherePastKv {
+        CoherePastKv::empty(self.layout, batch)
     }
 
     /// Whether the folder has the alignment head, which word timestamps need.
@@ -206,36 +253,63 @@ impl CohereModel {
         self.alignment_head.is_some()
     }
 
-    /// Encoder on `[1, T, N_MELS]` features. With `alignment`, also keeps the head's inputs.
+    /// Encoder on clips of `[T, N_MELS]` features, padded to the longest. With `alignment`, also
+    /// keeps the head's inputs.
     pub(crate) fn run_encoder(
         &mut self,
-        input_features: &Array3<f32>,
+        clips: &[&Array2<f32>],
         alignment: bool,
-    ) -> Result<CohereEncoderOutput> {
-        match &mut self.encoder {
+    ) -> Result<Vec<CohereEncoderOutput>> {
+        let longest = clips.iter().map(|c| c.nrows()).max().unwrap_or(0);
+        let mut features = Array3::<f32>::zeros((clips.len(), longest, N_MELS));
+        let mut mask = Array2::<i64>::zeros((clips.len(), longest));
+        for (row, clip) in clips.iter().enumerate() {
+            features.slice_mut(s![row, ..clip.nrows(), ..]).assign(clip);
+            mask.slice_mut(s![row, ..clip.nrows()]).fill(1);
+        }
+        let batch = match &mut self.encoder {
             #[cfg(feature = "ort")]
-            Encoder::Ort(session) => ort_encoder(session, input_features, alignment),
+            Encoder::Ort(session) => ort_encoder(session, &features, &mask, alignment)?,
             #[cfg(feature = "burn")]
             Encoder::Burn(encoder) => {
                 let (hidden_states, word_timestamp, word_boundary) =
-                    encoder.run(input_features.view())?;
-                Ok(CohereEncoderOutput {
+                    encoder.run(features.view(), &mask)?;
+                CohereEncoderOutput {
                     hidden_states,
                     alignment: alignment.then_some(AlignmentStates {
                         word_timestamp,
                         word_boundary,
                     }),
-                })
+                }
             }
+        };
+        if clips.len() == 1 {
+            return Ok(vec![batch]);
         }
+        Ok(clips
+            .iter()
+            .enumerate()
+            .map(|(row, clip)| {
+                let frames = clip.nrows().div_ceil(SUBSAMPLING);
+                let own = |all: &Array3<f32>| all.slice(s![row..row + 1, ..frames, ..]).to_owned();
+                CohereEncoderOutput {
+                    hidden_states: own(&batch.hidden_states),
+                    alignment: batch.alignment.as_ref().map(|states| AlignmentStates {
+                        word_timestamp: own(&states.word_timestamp),
+                        word_boundary: own(&states.word_boundary),
+                    }),
+                }
+            })
+            .collect())
     }
 
     /// Run the alignment head on the encoder states of one chunk and its log-mel features.
     pub(crate) fn run_alignment_head(
         &mut self,
         states: &AlignmentStates,
-        input_features: &Array3<f32>,
+        features: &Array2<f32>,
     ) -> Result<AlignmentLogits> {
+        let input_features = features.view().insert_axis(Axis(0));
         let head = self
             .alignment_head
             .as_mut()
@@ -248,30 +322,29 @@ impl CohereModel {
                 let (word_timestamp, word_boundary) = head.run(
                     states.word_timestamp.view(),
                     states.word_boundary.view(),
-                    input_features.view(),
+                    input_features,
                 )?;
                 Ok(AlignmentLogits {
-                    word_timestamp: word_timestamp.index_axis_move(ndarray::Axis(0), 0),
-                    word_boundary: word_boundary.index_axis_move(ndarray::Axis(0), 0),
+                    word_timestamp: word_timestamp.index_axis_move(Axis(0), 0),
+                    word_boundary: word_boundary.index_axis_move(Axis(0), 0),
                 })
             }
         }
     }
 
-    /// One decoder step: the logits of the last position and the new cache.
+    /// One decoder step for `tokens` `[batch, n]`: the logits of the last position
+    /// `[batch, vocab]` and the new cache.
     pub(crate) fn run_decoder_step(
         &mut self,
         tokens: &Array2<i64>,
         past_kv: &CoherePastKv,
-        encoder_out: &CohereEncoderOutput,
-    ) -> Result<(Array1<f32>, CoherePastKv)> {
+        audio: &DecoderAudio,
+    ) -> Result<(Array2<f32>, CoherePastKv)> {
         match &mut self.decoder {
             #[cfg(feature = "ort")]
-            Decoder::Ort(decoder) => {
-                ort_decoder_step(decoder, self.layout, tokens, past_kv, encoder_out)
-            }
+            Decoder::Ort(decoder) => ort_decoder_step(decoder, self.layout, tokens, past_kv, audio),
             #[cfg(feature = "burn")]
-            Decoder::Burn(decoder) => burn_decoder_step(decoder, tokens, past_kv, encoder_out),
+            Decoder::Burn(decoder) => burn_decoder_step(decoder, tokens, past_kv, audio),
         }
     }
 
@@ -296,21 +369,21 @@ fn burn_decoder_step(
     decoder: &mut Cohere2Decoder,
     tokens: &Array2<i64>,
     past_kv: &CoherePastKv,
-    encoder_out: &CohereEncoderOutput,
-) -> Result<(Array1<f32>, CoherePastKv)> {
-    let ids = tokens
-        .as_slice()
-        .ok_or_else(|| Error::Model("tokens not contiguous".into()))?;
-    let (logits, past) = match (past_kv.past_decoder_len(), ids) {
-        (0, _) => decoder.first_step(ids, encoder_out.hidden_states.view())?,
-        (_, &[token]) => decoder.next_step(token, past_kv)?,
+    audio: &DecoderAudio,
+) -> Result<(Array2<f32>, CoherePastKv)> {
+    let (batch, positions) = tokens.dim();
+    let (logits, past) = match (past_kv.past_decoder_len(), positions) {
+        (0, _) => decoder.first_step(tokens, audio)?,
+        (_, 1) => decoder.next_step(tokens, past_kv, audio)?,
         _ => {
             return Err(Error::Model(
                 "Cohere on burn decodes one token per step after the prompt".into(),
             ));
         }
     };
-    Ok((Array1::from_vec(logits), past))
+    let logits = Array2::from_shape_vec((batch, logits.len() / batch), logits)
+        .map_err(|e| Error::Model(format!("logits shape: {e}")))?;
+    Ok((logits, past))
 }
 
 /// The alignment head on ONNX Runtime.
@@ -318,12 +391,12 @@ fn burn_decoder_step(
 fn ort_alignment_head(
     session: &mut Session,
     states: &AlignmentStates,
-    input_features: &Array3<f32>,
+    input_features: ArrayView3<f32>,
 ) -> Result<AlignmentLogits> {
     let outputs = session.run(ort::inputs!(
         "word_timestamp_hidden_states" => ort::value::TensorRef::<f32>::from_array_view(states.word_timestamp.view())?,
         "word_boundary_hidden_states" => ort::value::TensorRef::<f32>::from_array_view(states.word_boundary.view())?,
-        "input_features" => ort::value::TensorRef::<f32>::from_array_view(input_features.view())?,
+        "input_features" => ort::value::TensorRef::<f32>::from_array_view(input_features)?,
     ))?;
     // [1, frames, n] -> [frames, n]
     let logits = |name: &str| -> Result<Array2<f32>> {
@@ -336,15 +409,30 @@ fn ort_alignment_head(
 }
 
 #[cfg(feature = "ort")]
+fn has_input(session: &Session, name: &str) -> bool {
+    session.inputs().iter().any(|i| i.name() == name)
+}
+
+#[cfg(feature = "ort")]
 fn ort_encoder(
     session: &mut Session,
     input_features: &Array3<f32>,
+    mask: &Array2<i64>,
     alignment: bool,
 ) -> Result<CohereEncoderOutput> {
-    let features_ref = ort::value::TensorRef::<f32>::from_array_view(input_features.view())?;
-    let outputs = session.run(ort::inputs!(
-        "input_features" => features_ref,
-    ))?;
+    use ort::value::TensorRef;
+
+    let has_mask = has_input(session, "attention_mask");
+    let mut inputs = ort::inputs!(
+        "input_features" => TensorRef::from_array_view(input_features.view())?,
+    );
+    if has_mask {
+        inputs.push((
+            "attention_mask".into(),
+            TensorRef::from_array_view(mask.view())?.into(),
+        ));
+    }
+    let outputs = session.run(inputs)?;
 
     let tensor = |name: &str| -> Result<Array3<f32>> {
         let value = outputs.get(name).ok_or_else(|| {
@@ -370,33 +458,29 @@ fn ort_encoder(
 }
 
 /// One step of the merged decoder on ONNX Runtime: returns the logits of the last position
-/// (greedy decoding needs only the next-token distribution) and the new past_kv.
+/// (greedy decoding needs only the next-token distribution) and the new past_kv. All clips have
+/// the same number of tokens: they start with the same prompt.
 #[cfg(feature = "ort")]
 fn ort_decoder_step(
     decoder: &mut Session,
     layout: CacheLayout,
     tokens: &Array2<i64>,
     past_kv: &CoherePastKv,
-    encoder_out: &CohereEncoderOutput,
-) -> Result<(Array1<f32>, CoherePastKv)> {
+    audio: &DecoderAudio,
+) -> Result<(Array2<f32>, CoherePastKv)> {
     use ort::session::SessionInputValue;
     use ort::value::TensorRef;
 
-    let seq_len = tokens.shape()[1];
+    let (batch, seq_len) = tokens.dim();
     let past_len = past_kv.past_decoder_len();
-    let total_len = past_len + seq_len;
 
     // position_ids: [past_len, past_len+1, ..., past_len+seq_len-1]
-    let position_ids = Array2::from_shape_vec(
-        (1, seq_len),
-        (past_len..total_len).map(|i| i as i64).collect(),
-    )
-    .map_err(|e| Error::Model(format!("position_ids shape mismatch: {e}")))?;
+    let position_ids = Array2::from_shape_fn((batch, seq_len), |(_, i)| (past_len + i) as i64);
 
     // once the cross-attn cache is filled, pass an empty encoder output: the graph appends its
     // keys/values to the cache
-    let hidden = &encoder_out.hidden_states;
-    let no_hidden = Array3::<f32>::zeros((1, 0, hidden.shape()[2]));
+    let hidden = &audio.hidden;
+    let no_hidden = Array3::<f32>::zeros((batch, 0, hidden.shape()[2]));
     let hidden = if past_kv.encoder_k[0].shape()[2] > 0 {
         &no_hidden
     } else {
@@ -418,6 +502,12 @@ fn ort_decoder_step(
             TensorRef::from_array_view(hidden.view())?.into(),
         ),
     ];
+    if has_input(decoder, "encoder_attention_mask") {
+        inputs.push((
+            "encoder_attention_mask".into(),
+            TensorRef::from_array_view(audio.mask.view())?.into(),
+        ));
+    }
     for i in 0..layout.layers {
         for (part, cache) in [
             ("decoder.key", &past_kv.decoder_k[i]),
@@ -433,14 +523,12 @@ fn ort_decoder_step(
     }
     let outputs = decoder.run(inputs)?;
 
-    // logits: [1, n_positions, vocab_size]; only the last position is needed.
-    let (l_shape, l_data) = outputs["logits"]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| Error::Model(format!("Failed to extract logits: {e}")))?;
-    let n_positions = l_shape[1] as usize;
-    let vocab_size = l_shape[2] as usize;
-    let last_start = n_positions.saturating_sub(1) * vocab_size;
-    let logits = Array1::from_vec(l_data[last_start..last_start + vocab_size].to_vec());
+    // [batch, positions, vocab], only the last position is needed
+    let logits = extract_3d_f32(&outputs["logits"], "logits")?;
+    let logits = logits
+        .slice_move(s![.., -1, ..])
+        .as_standard_layout()
+        .into_owned();
 
     let new_past = read_past_kv(&outputs, past_kv, layout.layers)?;
 

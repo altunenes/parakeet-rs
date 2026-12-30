@@ -1,16 +1,25 @@
 use crate::audio::{self, FeatureCache};
+use crate::batch;
 use crate::config::PreprocessorConfig;
 use crate::decoder::TranscriptionResult;
 use crate::decoder_tdt::ParakeetTDTDecoder;
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 use crate::hotwords::Hotwords;
-use crate::model_tdt::ParakeetTDTModel;
+use crate::model_tdt::{stretch, Clip, ParakeetTDTModel};
 use crate::nemotron::SentencePieceVocab;
 use crate::timestamps::{process_timestamps, rebuild_text, TimestampMode};
 use crate::transcriber::Transcriber;
+use crate::transducer::Hypothesis;
 use crate::vocab::Vocabulary;
 use std::path::{Path, PathBuf};
+
+/// Mono audio to transcribe.
+pub(crate) struct Job {
+    pub audio: Vec<f32>,
+    /// Multitalker only: (speaker, everyone else) activity over the audio.
+    pub targets: Option<(Vec<f32>, Vec<f32>)>,
+}
 
 /// Parakeet TDT model for multilingual ASR
 pub struct ParakeetTDT {
@@ -19,6 +28,9 @@ pub struct ParakeetTDT {
     preprocessor_config: PreprocessorConfig,
     feature_cache: FeatureCache,
     model_dir: PathBuf,
+    /// Longest piece the encoder gets, in samples. `None`: any length.
+    chunk: Option<usize>,
+    speaker_targets: Option<(Vec<f32>, Vec<f32>)>,
 }
 
 impl ParakeetTDT {
@@ -122,6 +134,8 @@ impl ParakeetTDT {
             preprocessor_config,
             feature_cache,
             model_dir: path.to_path_buf(),
+            chunk: Some(batch::DEFAULT_CHUNK),
+            speaker_targets: None,
         })
     }
 
@@ -131,6 +145,13 @@ impl ParakeetTDT {
 
     pub fn preprocessor_config(&self) -> &PreprocessorConfig {
         &self.preprocessor_config
+    }
+
+    /// Longer audio is cut at pauses into pieces of up to `seconds` (default 60, at least 5) and
+    /// joined back. `None` gives the encoder the whole audio: more context, but memory grows fast
+    /// and it stops working at about 4 to 5 minutes.
+    pub fn set_chunk_seconds(&mut self, seconds: Option<f32>) {
+        self.chunk = seconds.map(batch::chunk_samples);
     }
 
     /// Words or phrases the model should prefer, like names. Casing doesn't matter. `alpha`
@@ -153,12 +174,84 @@ impl ParakeetTDT {
     /// transcription. `None` hears everyone; exports with a `speaker_gate` input then run
     /// exactly as the base model.
     pub fn set_speaker_targets(&mut self, targets: Option<(Vec<f32>, Vec<f32>)>) {
-        self.model.set_speaker_targets(targets);
+        self.speaker_targets = targets;
     }
 
     /// Multitalker TDT: whether `set_speaker_targets(None)` runs exactly the base model.
     pub fn has_speaker_gate(&self) -> bool {
         self.model.has_speaker_gate()
+    }
+
+    /// Transcribes `jobs`, one result each, in order. Audio over `chunk` samples is split, and
+    /// the pieces of all jobs are batched together.
+    pub(crate) fn transcribe_jobs(
+        &mut self,
+        jobs: Vec<Job>,
+        sample_rate: u32,
+        chunk: Option<usize>,
+        mode: TimestampMode,
+    ) -> Vec<Result<TranscriptionResult>> {
+        let mut clips = Vec::new();
+        let starts = jobs
+            .into_iter()
+            .map(|job| {
+                let pieces = self.clips(job, sample_rate, chunk)?;
+                let (starts, pieces): (Vec<_>, Vec<_>) = pieces.into_iter().unzip();
+                clips.extend(pieces);
+                Ok(starts)
+            })
+            .collect();
+        batch::regroup(starts, self.model.run(&clips))
+            .into_iter()
+            .map(|pieces| {
+                let mut whole = Hypothesis::default();
+                for (start, piece) in pieces? {
+                    whole.tokens.extend(piece.tokens);
+                    whole.frames.extend(piece.frames.iter().map(|f| f + start));
+                    whole.durations.extend(piece.durations);
+                }
+                self.to_text(&whole, mode)
+            })
+            .collect()
+    }
+
+    /// The clips of a job, each with its first encoder frame.
+    fn clips(
+        &self,
+        job: Job,
+        sample_rate: u32,
+        chunk: Option<usize>,
+    ) -> Result<Vec<(usize, Clip)>> {
+        let Job { audio, targets } = job;
+        let (config, cache) = (&self.preprocessor_config, &self.feature_cache);
+        let pieces = batch::split_features(&audio, sample_rate, chunk, config, cache)?;
+        let total = pieces.last().map_or(0, |(frames, _)| frames.end);
+        let targets =
+            targets.map(|(speaker, others)| (stretch(&speaker, total), stretch(&others, total)));
+        Ok(pieces
+            .into_iter()
+            .map(|(frames, features)| {
+                let targets = targets
+                    .as_ref()
+                    .map(|(s, o)| (s[frames.clone()].to_vec(), o[frames.clone()].to_vec()));
+                (frames.start, Clip { features, targets })
+            })
+            .collect())
+    }
+
+    fn to_text(&self, found: &Hypothesis, mode: TimestampMode) -> Result<TranscriptionResult> {
+        let mut result = self.decoder.decode_with_timestamps(
+            &found.tokens,
+            &found.frames,
+            &found.durations,
+            self.preprocessor_config.hop_length,
+            self.preprocessor_config.sampling_rate,
+        )?;
+        // Apply timestamp mode conversion
+        result.tokens = process_timestamps(&result.tokens, mode);
+        // Rebuild full text from processed tokens
+        result.text = rebuild_text(&result.tokens, mode);
+        Ok(result)
     }
 }
 
@@ -170,31 +263,27 @@ impl Transcriber for ParakeetTDT {
         channels: u16,
         mode: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
-        let features = audio::extract_features_with_cache(
-            audio,
-            sample_rate,
-            channels,
-            &self.preprocessor_config,
-            &self.feature_cache,
-        )?;
-        let (tokens, frame_indices, durations) = self.model.forward(features)?;
+        self.transcribe_batch(vec![audio], sample_rate, channels, mode)
+            .pop()
+            .expect("one result per clip")
+    }
 
-        let mut result = self.decoder.decode_with_timestamps(
-            &tokens,
-            &frame_indices,
-            &durations,
-            self.preprocessor_config.hop_length,
-            self.preprocessor_config.sampling_rate,
-        )?;
-
-        // Apply timestamp mode conversion
+    fn transcribe_batch(
+        &mut self,
+        clips: Vec<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+        mode: Option<TimestampMode>,
+    ) -> Vec<Result<TranscriptionResult>> {
+        let jobs = clips
+            .into_iter()
+            .map(|audio| Job {
+                audio: audio::to_mono(audio, channels),
+                targets: self.speaker_targets.clone(),
+            })
+            .collect();
         let mode = mode.unwrap_or(TimestampMode::Tokens);
-        result.tokens = process_timestamps(&result.tokens, mode);
-
-        // Rebuild full text from processed tokens
-        result.text = rebuild_text(&result.tokens, mode);
-
-        Ok(result)
+        self.transcribe_jobs(jobs, sample_rate, self.chunk, mode)
     }
 }
 

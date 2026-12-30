@@ -1,4 +1,5 @@
 use crate::audio::{self, FeatureCache};
+use crate::batch;
 use crate::config::PreprocessorConfig;
 use crate::decoder::{ParakeetDecoder, TranscriptionResult};
 use crate::error::{Error, Result};
@@ -14,6 +15,8 @@ pub struct Parakeet {
     preprocessor_config: PreprocessorConfig,
     feature_cache: FeatureCache,
     model_dir: PathBuf,
+    /// Longest piece the model gets, in samples. `None`: any length.
+    chunk: Option<usize>,
 }
 
 impl Parakeet {
@@ -93,6 +96,7 @@ impl Parakeet {
             preprocessor_config,
             feature_cache,
             model_dir,
+            chunk: Some(batch::DEFAULT_CHUNK),
         })
     }
 
@@ -128,6 +132,13 @@ impl Parakeet {
         )))
     }
 
+    /// Longer audio is cut at pauses into pieces of up to `seconds` (default 60, at least 5) and
+    /// joined back. `None` gives the model the whole audio: more context, but memory grows fast
+    /// and it stops working at about 4 to 5 minutes.
+    pub fn set_chunk_seconds(&mut self, seconds: Option<f32>) {
+        self.chunk = seconds.map(batch::chunk_samples);
+    }
+
     pub fn model_dir(&self) -> &Path {
         &self.model_dir
     }
@@ -144,28 +155,55 @@ impl Transcriber for Parakeet {
         channels: u16,
         mode: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
-        let features = audio::extract_features_with_cache(
-            audio,
-            sample_rate,
-            channels,
-            &self.preprocessor_config,
-            &self.feature_cache,
-        )?;
-        let logits = self.model.forward(features)?;
+        self.transcribe_batch(vec![audio], sample_rate, channels, mode)
+            .pop()
+            .expect("one result per clip")
+    }
 
-        let mut result = self.decoder.decode_with_timestamps(
-            &logits,
-            self.preprocessor_config.hop_length,
-            self.preprocessor_config.sampling_rate,
-        )?;
-
-        // Process timestamps to requested output mode
+    fn transcribe_batch(
+        &mut self,
+        clips: Vec<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+        mode: Option<TimestampMode>,
+    ) -> Vec<Result<TranscriptionResult>> {
         let mode = mode.unwrap_or(TimestampMode::Tokens);
-        result.tokens = process_timestamps(&result.tokens, mode);
+        let (config, cache) = (&self.preprocessor_config, &self.feature_cache);
+        let mut features = Vec::new();
+        let starts = clips
+            .into_iter()
+            .map(|audio| {
+                let audio = audio::to_mono(audio, channels);
+                let pieces = batch::split_features(&audio, sample_rate, self.chunk, config, cache)?;
+                let (starts, pieces): (Vec<_>, Vec<_>) =
+                    pieces.into_iter().map(|(f, p)| (f.start, p)).unzip();
+                features.extend(pieces);
+                Ok(starts)
+            })
+            .collect();
+        batch::regroup(starts, self.model.run(&features))
+            .into_iter()
+            .map(|pieces| {
+                let mut tokens = Vec::new();
+                for (offset, logits) in pieces? {
+                    let found = self.decoder.best_tokens(&logits);
+                    tokens.extend(
+                        found
+                            .into_iter()
+                            .map(|(id, start, end)| (id, start + offset, end + offset)),
+                    );
+                }
+                let mut result =
+                    self.decoder
+                        .to_text(&tokens, config.hop_length, config.sampling_rate)?;
 
-        // Rebuild full text from processed tokens to ensure consistency
-        result.text = rebuild_text(&result.tokens, mode);
+                // Process timestamps to requested output mode
+                result.tokens = process_timestamps(&result.tokens, mode);
 
-        Ok(result)
+                // Rebuild full text from processed tokens to ensure consistency
+                result.text = rebuild_text(&result.tokens, mode);
+                Ok(result)
+            })
+            .collect()
     }
 }

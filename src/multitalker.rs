@@ -42,6 +42,7 @@ const CONV_CONTEXT: usize = 8;
 const VOCAB_SIZE: usize = 1024;
 const BLANK_ID: usize = 1024;
 const DECODER_LSTM_DIM: usize = 640;
+const DECODER_LSTM_LAYERS: usize = 2;
 const MAX_SYMBOLS_PER_STEP: usize = 10;
 
 // Pre-encode cache frames (fixed, independent of latency mode)
@@ -84,8 +85,8 @@ impl SpeakerInstance {
                 HIDDEN_DIM,
                 CONV_CONTEXT,
             ),
-            state_1: Array3::zeros((2, 1, DECODER_LSTM_DIM)),
-            state_2: Array3::zeros((2, 1, DECODER_LSTM_DIM)),
+            state_1: Array3::zeros((DECODER_LSTM_LAYERS, 1, DECODER_LSTM_DIM)),
+            state_2: Array3::zeros((DECODER_LSTM_LAYERS, 1, DECODER_LSTM_DIM)),
             last_token: BLANK_ID as i32,
             accumulated_tokens: Vec::new(),
             speaker_id,

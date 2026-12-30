@@ -1,11 +1,11 @@
+use crate::batch::{self, Limits};
 #[cfg(feature = "burn")]
 use crate::burn_backend::tdt::{TdtDecoderJoint, TdtEncoder};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 use crate::hotwords::Hotwords;
-#[cfg(feature = "ort")]
-use ndarray::Array1;
-use ndarray::{Array2, Array3};
+use crate::transducer::{self, Hypothesis, Transducer};
+use ndarray::{Array1, Array2, Array3, s};
 #[cfg(feature = "ort")]
 use ort::session::Session;
 use std::path::{Path, PathBuf};
@@ -14,12 +14,32 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct TDTModelConfig {
     pub vocab_size: usize,
+    pub decoder_lstm_dim: usize,
+    pub decoder_lstm_layers: usize,
 }
 
 impl TDTModelConfig {
     /// Create config with specified vocab size
     pub fn new(vocab_size: usize) -> Self {
-        Self { vocab_size }
+        Self {
+            vocab_size,
+            decoder_lstm_dim: 640,
+            decoder_lstm_layers: 2,
+        }
+    }
+}
+
+/// Audio for one decode.
+pub(crate) struct Clip {
+    /// Log-mel features, `[frames, mels]`.
+    pub features: Array2<f32>,
+    /// Multitalker only: (speaker, everyone else) activity, stretched over the clip.
+    pub targets: Option<(Vec<f32>, Vec<f32>)>,
+}
+
+impl Clip {
+    fn len(&self) -> usize {
+        self.features.nrows()
     }
 }
 
@@ -27,7 +47,7 @@ pub struct ParakeetTDTModel {
     encoder: Encoder,
     decoder_joint: DecoderJoint,
     config: TDTModelConfig,
-    speaker_targets: Option<(Vec<f32>, Vec<f32>)>,
+    limits: Limits,
     /// The hotwords and their alpha, see [`ParakeetTDT::set_hotwords`](crate::ParakeetTDT).
     hotwords: Option<(Hotwords, f32)>,
 }
@@ -67,6 +87,15 @@ impl Encoder {
                 "{:?} needs the `ort` feature",
                 config.execution_provider
             )))
+        }
+    }
+
+    fn is_multitalker(&self) -> bool {
+        match self {
+            #[cfg(feature = "ort")]
+            Self::Ort(session) => session.inputs().iter().any(|i| i.name() == "spk_targets"),
+            #[cfg(feature = "burn")]
+            Self::Burn(encoder) => encoder.has_speaker_gate(),
         }
     }
 
@@ -140,14 +169,9 @@ impl ParakeetTDTModel {
             encoder,
             decoder_joint,
             config,
-            speaker_targets: None,
+            limits: Limits::new(&exec_config),
             hotwords: None,
         })
-    }
-
-    /// Multitalker TDT only: (speaker, everyone else) activity, one value per 80 ms.
-    pub fn set_speaker_targets(&mut self, targets: Option<(Vec<f32>, Vec<f32>)>) {
-        self.speaker_targets = targets;
     }
 
     pub fn set_hotwords(&mut self, hotwords: Option<(Hotwords, f32)>) {
@@ -210,37 +234,58 @@ impl ParakeetTDTModel {
         )))
     }
 
-    /// Run greedy decoding - returns (token_ids, frame_indices, durations)
-    pub fn forward(
-        &mut self,
-        features: Array2<f32>,
-    ) -> Result<(Vec<usize>, Vec<usize>, Vec<usize>)> {
-        // Run encoder
-        let (encoder_out, encoder_len) = self.run_encoder(&features)?;
+    /// Greedy decoding of `clips`, one result each, in order.
+    pub(crate) fn run(&mut self, clips: &[Clip]) -> Vec<Result<Hypothesis>> {
+        let limits = self.limits;
+        transducer::run(self, clips, limits)
+    }
+}
 
-        // Run greedy decoding with decoder_joint
-        let (tokens, frame_indices, durations) = self.greedy_decode(&encoder_out, encoder_len)?;
+impl Transducer for ParakeetTDTModel {
+    type Clip = Clip;
 
-        Ok((tokens, frame_indices, durations))
+    fn frames(clip: &Clip) -> usize {
+        clip.len()
     }
 
-    fn run_encoder(&mut self, features: &Array2<f32>) -> Result<(Array3<f32>, i64)> {
-        let batch_size = 1;
-        let time_steps = features.shape()[0];
-        let feature_size = features.shape()[1];
+    fn blank_id(&self) -> usize {
+        self.config.vocab_size - 1
+    }
 
+    fn lstm_shape(&self) -> (usize, usize) {
+        (
+            self.config.decoder_lstm_layers,
+            self.config.decoder_lstm_dim,
+        )
+    }
+
+    fn hotwords(&self) -> Option<(&Hotwords, f32)> {
+        self.hotwords.as_ref().map(|(h, alpha)| (h, *alpha))
+    }
+
+    fn encode(&mut self, clips: &[&Clip]) -> Result<Vec<Array2<f32>>> {
+        let time = clips.iter().map(|c| c.len()).max().unwrap_or(0);
+        let mels = clips.first().map_or(0, |c| c.features.ncols());
         // TDT encoder expects (batch, features, time) not (batch, time, features)
-        let input = features
-            .t()
-            .to_shape((batch_size, feature_size, time_steps))
-            .map_err(|e| Error::Model(format!("Failed to reshape encoder input: {e}")))?
-            .to_owned();
+        let mut input = Array3::<f32>::zeros((clips.len(), mels, time));
+        for (mut row, clip) in input.outer_iter_mut().zip(clips) {
+            row.slice_mut(s![.., ..clip.len()])
+                .assign(&clip.features.t());
+        }
+        let lengths: Vec<i64> = clips.iter().map(|c| c.len() as i64).collect();
+        let masks = if self.encoder.is_multitalker() {
+            Some(SpeakerMasks::new(clips, time))
+        } else if clips.iter().any(|c| c.targets.is_some()) {
+            return Err(Error::Config(
+                "speaker targets need a multitalker TDT encoder (spk_targets input)".into(),
+            ));
+        } else {
+            None
+        };
 
-        match &mut self.encoder {
+        let (encoded, frames) = match &mut self.encoder {
             #[cfg(feature = "ort")]
             Encoder::Ort(session) => {
-                let input_length = Array1::from_vec(vec![time_steps as i64]);
-
                 let mut inputs: Vec<(String, ort::session::SessionInputValue)> = vec![
                     (
                         "audio_signal".into(),
@@ -248,251 +293,171 @@ impl ParakeetTDTModel {
                     ),
                     (
                         "length".into(),
-                        ort::value::Value::from_array(input_length)?.into(),
+                        ort::value::Value::from_array(Array1::from_vec(lengths))?.into(),
                     ),
                 ];
-                let multitalker = session.inputs().iter().any(|i| i.name() == "spk_targets");
-                match (&self.speaker_targets, multitalker) {
-                    (Some(_), false) => {
-                        return Err(Error::Config(
-                            "speaker targets need a multitalker TDT encoder (spk_targets input)"
-                                .into(),
+                if let Some(masks) = masks {
+                    for (name, mask) in [
+                        ("spk_targets", masks.speaker),
+                        ("bg_spk_targets", masks.others),
+                    ] {
+                        inputs.push((name.into(), ort::value::Value::from_array(mask)?.into()));
+                    }
+                    if session.inputs().iter().any(|i| i.name() == "speaker_gate") {
+                        inputs.push((
+                            "speaker_gate".into(),
+                            ort::value::Value::from_array(Array1::from_vec(masks.gate))?.into(),
                         ));
                     }
-                    (targets, true) => {
-                        // No targets: one frame, stretched by the encoder to the whole input.
-                        let (spk, bg) = targets.clone().unwrap_or((vec![1.0], vec![0.0]));
-                        for (name, mask) in [("spk_targets", spk), ("bg_spk_targets", bg)] {
-                            let len = mask.len();
-                            let mask = Array2::from_shape_vec((1, len), mask)
-                                .map_err(|e| Error::Model(format!("{name}: {e}")))?;
-                            inputs.push((name.into(), ort::value::Value::from_array(mask)?.into()));
-                        }
-                        //  so no targets gives exactly the base model.
-                        if session.inputs().iter().any(|i| i.name() == "speaker_gate") {
-                            let on = if targets.is_some() { 1.0f32 } else { 0.0 };
-                            let gate = Array1::from_vec(vec![on]);
-                            inputs.push((
-                                "speaker_gate".into(),
-                                ort::value::Value::from_array(gate)?.into(),
-                            ));
-                        }
-                    }
-                    (None, false) => {}
                 }
                 let outputs = session.run(inputs)?;
-
                 // TDT encoder outputs [batch, encoder_dim, time] directly
-                let encoder_array =
+                let encoded =
                     crate::tensor_utils::extract_3d_f32(&outputs["outputs"], "encoder output")?;
-                let encoded_len = crate::tensor_utils::extract_scalar_i64(
+                let frames = crate::tensor_utils::extract_1d_i64(
                     &outputs["encoded_lengths"],
                     "encoder lengths",
                 )?;
-
-                Ok((encoder_array, encoded_len))
+                (encoded, frames.to_vec())
             }
             #[cfg(feature = "burn")]
-            Encoder::Burn(encoder) => encoder.run(input, self.speaker_targets.as_ref()),
+            Encoder::Burn(encoder) => encoder.run(input, lengths, masks)?,
+        };
+        if encoded.shape()[0] != clips.len() || frames.len() != clips.len() {
+            return Err(Error::Model(format!(
+                "encoder returned {} clips for a batch of {}",
+                encoded.shape()[0],
+                clips.len()
+            )));
         }
+        Ok(encoded
+            .outer_iter()
+            .zip(frames)
+            .map(|(row, frames)| {
+                let frames = (frames.max(0) as usize).min(row.ncols());
+                row.slice(s![.., ..frames]).to_owned()
+            })
+            .collect())
     }
 
-    /// Run the decoder/joint for one encoder frame `[1, encoder_dim, 1]`: returns the token and
-    /// the duration it predicts, and updates the LSTM state when it emits a token.
-    fn joint_step(
+    fn joint(
         &mut self,
-        frame: Array3<f32>,
-        last_token: i32,
-        state_h: &mut Array3<f32>,
-        state_c: &mut Array3<f32>,
-        hotword_state: &mut usize,
-    ) -> Result<(usize, usize)> {
-        let vocab_size = self.config.vocab_size;
-        let blank_id = vocab_size - 1;
+        frames: Array3<f32>,
+        last_tokens: Vec<i32>,
+        state_h: Array3<f32>,
+        state_c: Array3<f32>,
+    ) -> Result<(Vec<f32>, Array3<f32>, Array3<f32>)> {
         match &mut self.decoder_joint {
             #[cfg(feature = "ort")]
             DecoderJoint::Ort(session) => {
-                // Current token for prediction network
-                let targets = Array2::from_shape_vec((1, 1), vec![last_token])
+                let batch = last_tokens.len();
+                let targets = Array2::from_shape_vec((batch, 1), last_tokens)
                     .map_err(|e| Error::Model(format!("Failed to create targets: {e}")))?;
-
                 let outputs = session.run(ort::inputs!(
-                    "encoder_outputs" => ort::value::Value::from_array(frame)?,
+                    "encoder_outputs" => ort::value::Value::from_array(frames)?,
                     "targets" => ort::value::Value::from_array(targets)?,
-                    "target_length" => ort::value::Value::from_array(Array1::from_vec(vec![1i32]))?,
-                    "input_states_1" => ort::value::Value::from_array(state_h.clone())?,
-                    "input_states_2" => ort::value::Value::from_array(state_c.clone())?
+                    "target_length" => ort::value::Value::from_array(Array1::from_elem(batch, 1i32))?,
+                    "input_states_1" => ort::value::Value::from_array(state_h)?,
+                    "input_states_2" => ort::value::Value::from_array(state_c)?
                 ))?;
-
-                // Extract logits
-                let (_, logits_data) = outputs["outputs"]
+                let (_, logits) = outputs["outputs"]
                     .try_extract_tensor::<f32>()
                     .map_err(|e| Error::Model(format!("Failed to extract logits: {e}")))?;
-                let (token_id, duration_step) = pick(logits_data, vocab_size);
-                let token_id = boost(
-                    self.hotwords.as_ref(),
-                    logits_data,
-                    token_id,
-                    blank_id,
-                    hotword_state,
-                );
-
-                if token_id != blank_id {
-                    // Update states when we emit a token
-                    if let Ok((h_shape, h_data)) =
-                        outputs["output_states_1"].try_extract_tensor::<f32>()
-                    {
-                        let dims = h_shape.as_ref();
-                        *state_h = Array3::from_shape_vec(
-                            (dims[0] as usize, dims[1] as usize, dims[2] as usize),
-                            h_data.to_vec(),
-                        )
-                        .map_err(|e| Error::Model(format!("Failed to update state_h: {e}")))?;
-                    }
-                    if let Ok((c_shape, c_data)) =
-                        outputs["output_states_2"].try_extract_tensor::<f32>()
-                    {
-                        let dims = c_shape.as_ref();
-                        *state_c = Array3::from_shape_vec(
-                            (dims[0] as usize, dims[1] as usize, dims[2] as usize),
-                            c_data.to_vec(),
-                        )
-                        .map_err(|e| Error::Model(format!("Failed to update state_c: {e}")))?;
-                    }
-                }
-                Ok((token_id, duration_step))
+                let state = |name: &str| crate::tensor_utils::extract_3d_f32(&outputs[name], name);
+                Ok((
+                    logits.to_vec(),
+                    state("output_states_1")?,
+                    state("output_states_2")?,
+                ))
             }
             #[cfg(feature = "burn")]
             DecoderJoint::Burn(decoder) => {
-                let step = decoder.step(frame.view(), last_token, state_h, state_c)?;
-                let (token_id, duration_step) = pick(&step.logits, vocab_size);
-                let token_id = boost(
-                    self.hotwords.as_ref(),
-                    &step.logits,
-                    token_id,
-                    blank_id,
-                    hotword_state,
-                );
-                if token_id != blank_id {
-                    *state_h = step.state_h;
-                    *state_c = step.state_c;
+                let step = decoder.step(frames.view(), &last_tokens, &state_h, &state_c)?;
+                Ok((step.logits, step.state_h, step.state_c))
+            }
+        }
+    }
+}
+
+fn encoder_frames(features: usize) -> usize {
+    features.div_ceil(batch::SUBSAMPLING)
+}
+
+/// Speaker inputs of a multitalker encoder, one row per clip, padded like the audio.
+pub(crate) struct SpeakerMasks {
+    pub speaker: Array2<f32>,
+    pub others: Array2<f32>,
+    /// 0 turns the speaker parts off, so a clip without targets runs exactly the base model.
+    pub gate: Vec<f32>,
+}
+
+impl SpeakerMasks {
+    /// `time`: feature frames of the padded batch.
+    fn new(clips: &[&Clip], time: usize) -> Self {
+        let shape = (clips.len(), encoder_frames(time));
+        let mut masks = Self {
+            speaker: Array2::zeros(shape),
+            others: Array2::zeros(shape),
+            gate: Vec::with_capacity(clips.len()),
+        };
+        for (row, clip) in clips.iter().enumerate() {
+            let frames = encoder_frames(clip.len());
+            let mut speaker = masks.speaker.slice_mut(s![row, ..frames]);
+            let mut others = masks.others.slice_mut(s![row, ..frames]);
+            match &clip.targets {
+                Some((spk, bg)) => {
+                    speaker.assign(&Array1::from_vec(stretch(spk, frames)));
+                    others.assign(&Array1::from_vec(stretch(bg, frames)));
                 }
-                Ok((token_id, duration_step))
+                None => speaker.fill(1.0),
             }
+            masks
+                .gate
+                .push(if clip.targets.is_some() { 1.0 } else { 0.0 });
         }
-    }
-
-    fn greedy_decode(
-        &mut self,
-        encoder_out: &Array3<f32>,
-        _encoder_len: i64,
-    ) -> Result<(Vec<usize>, Vec<usize>, Vec<usize>)> {
-        // encoder_out shape: [batch, encoder_dim, time]
-        let encoder_dim = encoder_out.shape()[1];
-        let time_steps = encoder_out.shape()[2];
-        let vocab_size = self.config.vocab_size;
-        let max_tokens_per_step = 10;
-        let blank_id = vocab_size - 1;
-
-        // States: (num_layers=2, batch=1, hidden_dim=640)
-        let mut state_h = Array3::<f32>::zeros((2, 1, 640));
-        let mut state_c = Array3::<f32>::zeros((2, 1, 640));
-
-        let mut tokens = Vec::new();
-        let mut frame_indices = Vec::new();
-        let mut durations = Vec::new();
-
-        let mut t = 0;
-        let mut emitted_tokens = 0;
-        let mut last_emitted_token = blank_id as i32;
-        let mut hotword_state = 0;
-
-        // Frame-by-frame RNN-T/TDT greedy decoding
-        while t < time_steps {
-            // Get single encoder frame: slice [0, :, t] and reshape to [1, encoder_dim, 1]
-            let frame = encoder_out.slice(ndarray::s![0, .., t]).to_owned();
-            let frame_reshaped = frame
-                .to_shape((1, encoder_dim, 1))
-                .map_err(|e| Error::Model(format!("Failed to reshape frame: {e}")))?
-                .to_owned();
-
-            // Run decoder_joint
-            let (token_id, duration_step) = self.joint_step(
-                frame_reshaped,
-                last_emitted_token,
-                &mut state_h,
-                &mut state_c,
-                &mut hotword_state,
-            )?;
-
-            // Check if blank token
-            if token_id != blank_id {
-                tokens.push(token_id);
-                frame_indices.push(t);
-                durations.push(duration_step);
-                last_emitted_token = token_id as i32;
-                emitted_tokens += 1;
-            }
-            // When duration > 0, skip frames according to duration prediction
-            // Otherwise advance by 1 on blank or when max tokens reached
-            if duration_step > 0 {
-                t += duration_step;
-                emitted_tokens = 0;
-            } else if token_id == blank_id || emitted_tokens >= max_tokens_per_step {
-                t += 1;
-                emitted_tokens = 0;
-            }
-        }
-
-        Ok((tokens, frame_indices, durations))
+        masks
     }
 }
 
-/// The token and the duration a TDT joint output predicts: it holds `vocab_size` token logits
-/// followed by the duration logits.
-fn pick(logits: &[f32], vocab_size: usize) -> (usize, usize) {
-    let argmax = |values: &[f32]| {
-        values
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(idx, _)| idx)
-    };
-    let (vocab_logits, duration_logits) = logits.split_at(vocab_size.min(logits.len()));
-    let token_id = argmax(vocab_logits).unwrap_or(vocab_size - 1);
-    let duration_step = argmax(duration_logits).unwrap_or(0);
-    (token_id, duration_step)
-}
-
-/// With hotwords set and `token` not blank, picks the token again with the bonus added.
-/// Blank stays blank, as in NeMo.
-fn boost(
-    hotwords: Option<&(Hotwords, f32)>,
-    logits: &[f32],
-    token: usize,
-    blank: usize,
-    state: &mut usize,
-) -> usize {
-    match hotwords {
-        Some((hotwords, alpha)) if token != blank => {
-            let non_blank = &logits[..blank.min(logits.len())];
-            let (token, next) = hotwords.pick(*state, *alpha, non_blank);
-            *state = next;
-            token
-        }
-        _ => token,
+/// `mask` stretched to `frames` values, nearest earlier frame.
+pub(crate) fn stretch(mask: &[f32], frames: usize) -> Vec<f32> {
+    if mask.is_empty() {
+        return vec![0.0; frames];
     }
+    (0..frames).map(|i| mask[i * mask.len() / frames]).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::pick;
+    use super::{Clip, SpeakerMasks, encoder_frames, stretch};
+    use ndarray::{Array2, array};
 
     #[test]
-    fn pick_splits_token_and_duration_logits() {
-        // vocabulary of 3, then 2 duration logits
-        assert_eq!(pick(&[0.1, 0.9, 0.2, 0.3, 0.7], 3), (1, 1));
-        // no duration logits: duration 0
-        assert_eq!(pick(&[0.1, 0.2, 0.9], 3), (2, 0));
+    fn stretch_takes_the_nearest_earlier_frame() {
+        assert_eq!(stretch(&[1.0, 0.0], 4), [1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(stretch(&[1.0], 3), [1.0, 1.0, 1.0]);
+        assert_eq!(stretch(&[1.0, 0.0, 1.0, 0.0], 2), [1.0, 1.0]);
+        assert_eq!(stretch(&[], 2), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn speaker_masks_are_padded_like_the_audio() {
+        let clip = |frames, targets| Clip {
+            features: Array2::zeros((frames, 1)),
+            targets,
+        };
+        let long = clip(32, None);
+        let short = clip(16, Some((vec![0.0, 1.0], vec![1.0])));
+        let masks = SpeakerMasks::new(&[&long, &short], 32);
+        assert_eq!(encoder_frames(32), 4);
+        assert_eq!(
+            masks.speaker,
+            array![[1.0, 1.0, 1.0, 1.0], [0.0, 1.0, 0.0, 0.0]]
+        );
+        assert_eq!(
+            masks.others,
+            array![[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]]
+        );
+        assert_eq!(masks.gate, [0.0, 1.0]);
     }
 }

@@ -13,15 +13,10 @@ pub(crate) struct SortformerModel {
     device: Device,
 }
 
-/// The outputs Sortformer's streaming update uses.
-pub(crate) struct SortformerStep {
-    /// 80ms speaker activity over spkcache + fifo + chunk, `[1, frames, speakers]`.
-    pub preds_diar: Array3<f32>,
-    /// 10ms speaker activity for the chunk, `[1, frames, speakers]`.
-    pub preds_hires: Array3<f32>,
-    /// The chunk's pre-encoder embeddings, `[1, frames, emb_dim]`.
-    pub chunk_embs: Array3<f32>,
-}
+/// The outputs Sortformer's streaming update uses: 80ms and 10ms speaker activity over spkcache +
+/// fifo + chunk, `[batch, frames, speakers]`, and the chunk's pre-encoder embeddings,
+/// `[batch, frames, emb_dim]`.
+pub(crate) type SortformerStep = (Array3<f32>, Array3<f32>, Array3<f32>);
 
 impl SortformerModel {
     /// Load the model, with the export's output names and metadata.
@@ -36,12 +31,12 @@ impl SortformerModel {
         Ok((Self { model, device }, file.info))
     }
 
-    /// One streaming step. `chunk` is `[1, mel frames, n_mels]` with `chunk_len` valid frames;
-    /// `spkcache` and `fifo` are `[1, frames, emb_dim]` and may have zero frames.
+    /// One streaming step. `chunk` is `[batch, mel frames, n_mels]` with `chunk_lens` valid frames;
+    /// `spkcache` and `fifo` are `[batch, frames, emb_dim]` and may have zero frames.
     pub(crate) fn run(
         &self,
         chunk: ArrayView3<f32>,
-        chunk_len: usize,
+        chunk_lens: Vec<i64>,
         spkcache: ArrayView3<f32>,
         fifo: ArrayView3<f32>,
     ) -> Result<SortformerStep> {
@@ -49,7 +44,8 @@ impl SortformerModel {
         // graph joins them anyway). With under two cached frames (a stream's start) a masked
         // placeholder frame remains; it slightly shifts the last valid frame.
         let (spkcache, fifo) = split_caches(spkcache, fifo);
-        let placeholder = Array3::<f32>::zeros((1, 1, spkcache.dim().2));
+        let batch = chunk.dim().0;
+        let placeholder = Array3::<f32>::zeros((batch, 1, spkcache.dim().2));
         let spkcache_in = if spkcache.dim().1 == 0 {
             placeholder.view()
         } else {
@@ -62,19 +58,20 @@ impl SortformerModel {
         };
         guard("running Sortformer", || {
             let device = &self.device;
+            let lengths = |n: usize| ints(vec![n as i64; batch], [batch], device);
             let (preds_diar, preds_hires, chunk_embs, _) = self.model.forward(
                 tensor3(chunk, device),
-                ints(vec![chunk_len as i64], [1], device),
+                ints(chunk_lens, [batch], device),
                 tensor3(spkcache_in, device),
-                ints(vec![spkcache.dim().1 as i64], [1], device),
+                lengths(spkcache.dim().1),
                 tensor3(fifo_in, device),
-                ints(vec![fifo.dim().1 as i64], [1], device),
+                lengths(fifo.dim().1),
             );
-            Ok(SortformerStep {
-                preds_diar: array3(preds_diar)?,
-                preds_hires: array3(preds_hires)?,
-                chunk_embs: array3(chunk_embs)?,
-            })
+            Ok((
+                array3(preds_diar)?,
+                array3(preds_hires)?,
+                array3(chunk_embs)?,
+            ))
         })?
     }
 }

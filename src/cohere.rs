@@ -4,16 +4,17 @@
 //! Reads the export of `scripts/export_cohere_transcribe2.py`: encoder on log-mel features,
 //! merged decoder with `past_key_values.N.{decoder,encoder}.{key,value}` caches.
 
-use crate::audio::{extract_features_with_cache, to_mono, FeatureCache};
-use crate::cohere_align::Aligner;
+use crate::audio::{extract_features_with_cache, quietest_window, to_mono, FeatureCache};
+use crate::batch;
+use crate::cohere_align::{Aligner, TimedWord};
 use crate::config::PreprocessorConfig;
 use crate::decoder::{TimedToken, TranscriptionResult};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
-use crate::model_cohere::{CohereEncoderOutput, CohereModel, N_MELS};
+use crate::model_cohere::{CohereEncoderOutput, CohereModel, DecoderAudio, N_MELS};
 use crate::timestamps::{sentences_from_text, TimestampMode};
 use crate::transcriber::Transcriber;
-use ndarray::{Array2, Array3, Axis};
+use ndarray::{Array2, Axis};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -52,7 +53,6 @@ const TRAINING_CHUNK_SECS: f32 = 35.0;
 // to 35 s, each cut at the quietest 100 ms of its last 5 s.
 const CHUNK_SAMPLES: usize = 35 * 16_000;
 const CUT_SEARCH_SAMPLES: usize = 5 * 16_000;
-const ENERGY_WINDOW_SAMPLES: usize = 1_600;
 
 /// Seconds per spectrogram frame (hop of 160 samples at 16 kHz).
 const FRAME_SECS: f64 = 0.01;
@@ -73,6 +73,14 @@ pub enum TranscriptMode {
     Verbatim,
     /// Without fillers and repeats, e.g. for dictation.
     Clean,
+}
+
+/// One decoded chunk.
+#[derive(Default)]
+struct Chunk {
+    text: String,
+    /// In spectrogram frames from the start of the chunk.
+    words: Vec<TimedWord>,
 }
 
 struct DecoderTokens {
@@ -256,6 +264,138 @@ impl CohereASR {
         timestamps: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
         let prompt = self.prompt(language, mode)?;
+        self.check_timestamps(timestamps)?;
+        self.transcribe_clips(&[audio], &prompt, language, timestamps)
+            .pop()
+            .expect("one result per clip")
+    }
+
+    /// Transcribes `clips`, one result each. The chunks of all clips are batched together.
+    fn transcribe_clips(
+        &mut self,
+        clips: &[&[f32]],
+        prompt: &[i64],
+        language: Option<&str>,
+        timestamps: Option<TimestampMode>,
+    ) -> Vec<Result<TranscriptionResult>> {
+        let mut features = Vec::new();
+        let mut starts = Vec::new();
+        for clip in clips {
+            starts.push(self.chunk_features(clip).map(|chunks| {
+                // chunk starts are counted in whole frames, like transformers
+                let mut frame = 0;
+                let starts = chunks.iter().map(|chunk| {
+                    let start = frame;
+                    frame += chunk.nrows();
+                    start
+                });
+                let starts = starts.collect::<Vec<usize>>();
+                features.extend(chunks);
+                starts
+            }));
+        }
+        let chunks = self.transcribe_chunks(&features, prompt, language, timestamps.is_some());
+        batch::regroup(starts, chunks)
+            .into_iter()
+            .map(|chunks| {
+                let mut texts = Vec::new();
+                let mut words = Vec::new();
+                for (start, chunk) in chunks? {
+                    let seconds = |frame: usize| {
+                        ((start + frame) as f64 * FRAME_SECS * 100.0).round() as f32 / 100.0
+                    };
+                    words.extend(chunk.words.into_iter().map(|word| TimedToken {
+                        text: word.text,
+                        start: seconds(word.start),
+                        end: seconds(word.end),
+                    }));
+                    texts.push(chunk.text);
+                }
+                let text = join_chunks(&texts, no_space(language, &texts.concat()));
+                if timestamps == Some(TimestampMode::Sentences) {
+                    words = sentences_from_text(&text, &words);
+                }
+                Ok(TranscriptionResult {
+                    text,
+                    tokens: words,
+                })
+            })
+            .collect()
+    }
+
+    /// Text (and word times) of each chunk of `[T, N_MELS]` features.
+    fn transcribe_chunks(
+        &mut self,
+        features: &[Array2<f32>],
+        prompt: &[i64],
+        language: Option<&str>,
+        timestamps: bool,
+    ) -> Vec<Result<Chunk>> {
+        let mut results: Vec<_> = features.iter().map(|_| Ok(Chunk::default())).collect();
+        let lengths: Vec<usize> = features.iter().map(Array2::nrows).collect();
+        let limits = self.model.limits;
+        for wave in batch::longest_first(&lengths).chunks(limits.clips) {
+            let (mut ids, mut encoded) = (Vec::new(), Vec::new());
+            let encoder_runs = batch::in_batches(wave, &lengths, limits, |group| {
+                let clips: Vec<_> = group.iter().map(|&i| &features[i]).collect();
+                self.model.run_encoder(&clips, timestamps)
+            });
+            for (i, result) in encoder_runs {
+                match result {
+                    Ok(output) => {
+                        ids.push(i);
+                        encoded.push(output);
+                    }
+                    Err(e) => results[i] = Err(e),
+                }
+            }
+            let decoded = match self.decode_greedy(prompt, &encoded.iter().collect::<Vec<_>>()) {
+                Ok(tokens) => tokens.into_iter().map(Ok).collect(),
+                Err(e) => batch::same_error(e, ids.len()),
+            };
+            for ((i, output), tokens) in ids.into_iter().zip(&encoded).zip(decoded) {
+                results[i] = tokens
+                    .and_then(|tokens| self.finish_chunk(&tokens, output, &features[i], language));
+            }
+        }
+        results
+    }
+
+    /// The text of a decoded chunk, and its word times if the encoder kept the states for them.
+    fn finish_chunk(
+        &mut self,
+        tokens: &[i64],
+        output: &CohereEncoderOutput,
+        features: &Array2<f32>,
+        language: Option<&str>,
+    ) -> Result<Chunk> {
+        let text = self.decode_text(tokens)?;
+        let mut words = Vec::new();
+        if let (Some(states), Some(aligner)) = (&output.alignment, &self.aligner) {
+            let logits = self.model.run_alignment_head(states, features)?;
+            words = aligner.time_words(
+                &self.tokenizer,
+                &text,
+                no_space(language, &text),
+                logits.word_timestamp.view(),
+                logits.word_boundary.view(),
+                features.nrows(),
+            )?;
+        }
+        Ok(Chunk { text, words })
+    }
+
+    fn check_sample_rate(&self, sample_rate: u32) -> Result<()> {
+        if sample_rate != self.preprocessor.sampling_rate as u32 {
+            return Err(Error::Audio(format!(
+                "Audio sample rate {sample_rate} doesn't match expected {}. Please resample your audio first.",
+                self.preprocessor.sampling_rate
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_timestamps(&self, timestamps: Option<TimestampMode>) -> Result<()> {
         if timestamps.is_some() && (self.aligner.is_none() || !self.model.has_alignment_head()) {
             return Err(Error::Config(
                 "timestamps need alignment_head.onnx and alignment_tokenizer.json, from \
@@ -263,52 +403,7 @@ impl CohereASR {
                     .into(),
             ));
         }
-        if audio.is_empty() {
-            return Ok(TranscriptionResult {
-                text: String::new(),
-                tokens: Vec::new(),
-            });
-        }
-        let mut texts = Vec::new();
-        let mut words = Vec::new();
-        // chunk start in seconds, counted in whole frames like transformers
-        let mut offset = 0.0f64;
-        for range in chunk_ranges(audio) {
-            let features = self.features(&audio[range])?;
-            let encoder_out = self.model.run_encoder(&features, timestamps.is_some())?;
-            let tokens = self.decode_greedy(&prompt, &encoder_out)?;
-            let text = self.decode_text(&tokens)?;
-            let frames = features.shape()[1];
-            if let (Some(states), Some(aligner)) = (&encoder_out.alignment, &self.aligner) {
-                let logits = self.model.run_alignment_head(states, &features)?;
-                let timed = aligner.time_words(
-                    &self.tokenizer,
-                    &text,
-                    no_space(language, &text),
-                    logits.word_timestamp.view(),
-                    logits.word_boundary.view(),
-                    frames,
-                )?;
-                let seconds = |frame: usize| {
-                    ((offset + frame as f64 * FRAME_SECS) * 100.0).round() as f32 / 100.0
-                };
-                words.extend(timed.into_iter().map(|word| TimedToken {
-                    text: word.text,
-                    start: seconds(word.start),
-                    end: seconds(word.end),
-                }));
-            }
-            offset += frames as f64 * FRAME_SECS;
-            texts.push(text);
-        }
-        let text = join_chunks(&texts, no_space(language, &texts.concat()));
-        if timestamps == Some(TimestampMode::Sentences) {
-            words = sentences_from_text(&text, &words);
-        }
-        Ok(TranscriptionResult {
-            text,
-            tokens: words,
-        })
+        Ok(())
     }
 
     /// The decoder prompt: `language` `None` lets the model detect the language.
@@ -342,18 +437,25 @@ impl CohereASR {
         })
     }
 
-    /// Log-mel features of one chunk, `[1, T, N_MELS]`.
-    fn features(&self, audio: &[f32]) -> Result<Array3<f32>> {
-        // [T, N_MELS] after preemphasis, STFT, log-mel and per-feature norm, as
-        // CohereAsrFeatureExtractor. Then a batch axis, made contiguous for ort.
-        let mel_2d = extract_features_with_cache(
-            audio.to_vec(),
-            self.preprocessor.sampling_rate as u32,
-            1,
-            &self.preprocessor,
-            &self.feature_cache,
-        )?;
-        Ok(mel_2d.insert_axis(Axis(0)).as_standard_layout().to_owned())
+    /// Log-mel features `[T, N_MELS]` of each chunk of a clip, as CohereAsrFeatureExtractor.
+    fn chunk_features(&self, audio: &[f32]) -> Result<Vec<Array2<f32>>> {
+        if audio.is_empty() {
+            return Ok(Vec::new());
+        }
+        chunk_ranges(audio)
+            .into_iter()
+            .map(|range| {
+                let features = extract_features_with_cache(
+                    audio[range].to_vec(),
+                    self.preprocessor.sampling_rate as u32,
+                    1,
+                    &self.preprocessor,
+                    &self.feature_cache,
+                )?;
+                // contiguous for ort
+                Ok(features.as_standard_layout().into_owned())
+            })
+            .collect()
     }
 
     /// Detokenise (skip special tokens).
@@ -371,50 +473,59 @@ impl CohereASR {
     /// Greedy autoregressive decode using the merged decoder's growing
     /// `past_key_values` cache. The first call feeds the prompt and lets
     /// the model populate the cross-attention encoder cache; subsequent
-    /// calls feed one token at a time.
+    /// calls feed one token per clip at a time.
     fn decode_greedy(
         &mut self,
         prompt: &[i64],
-        encoder_out: &CohereEncoderOutput,
-    ) -> Result<Vec<i64>> {
-        let mut past_kv = self.model.empty_cache();
-        let mut output_tokens: Vec<i64> = Vec::new();
-
+        clips: &[&CohereEncoderOutput],
+    ) -> Result<Vec<Vec<i64>>> {
+        let mut output_tokens = vec![Vec::new(); clips.len()];
+        // the clip of each row in the batch
+        let mut rows: Vec<usize> = (0..clips.len()).collect();
+        let mut done = vec![false; clips.len()];
+        let mut audio = DecoderAudio::new(clips);
+        let mut past_kv = self.model.empty_cache(clips.len());
         // First step: feed entire prompt
-        let prompt_tensor = Array2::from_shape_vec((1, prompt.len()), prompt.to_vec())
-            .map_err(|e| Error::Model(format!("Prompt tensor shape error: {e}")))?;
-        let (logits, new_past) =
-            self.model
-                .run_decoder_step(&prompt_tensor, &past_kv, encoder_out)?;
-        past_kv = new_past;
+        let mut tokens = Array2::from_shape_fn((clips.len(), prompt.len()), |(_, i)| prompt[i]);
 
-        let mut next_token = argmax(logits.as_slice().unwrap());
-        if next_token == self.tokens.eos {
-            return Ok(output_tokens);
-        }
-        output_tokens.push(next_token);
-
-        // Continue one token at a time up to the configured max.
-        for _ in 1..self.max_decode_tokens {
-            let token_tensor = Array2::from_shape_vec((1, 1), vec![next_token])
-                .map_err(|e| Error::Model(format!("Token tensor shape error: {e}")))?;
-            let (logits, new_past) =
-                self.model
-                    .run_decoder_step(&token_tensor, &past_kv, encoder_out)?;
+        for _ in 0..self.max_decode_tokens {
+            let live: Vec<usize> = (0..rows.len()).filter(|&r| !done[rows[r]]).collect();
+            if live.is_empty() {
+                break;
+            }
+            // Finished clips stay in the batch until they are half of it: taking them out copies
+            // the caches.
+            if live.len() * 2 <= rows.len() {
+                rows = live.iter().map(|&r| rows[r]).collect();
+                tokens = tokens.select(Axis(0), &live);
+                past_kv.select(&live);
+                audio.mask = audio.mask.select(Axis(0), &live);
+            }
+            let (logits, new_past) = self.model.run_decoder_step(&tokens, &past_kv, &audio)?;
             past_kv = new_past;
 
-            next_token = argmax(logits.as_slice().unwrap());
-            if next_token == self.tokens.eos {
-                break;
+            let next: Vec<i64> = logits
+                .outer_iter()
+                .map(|row| argmax(row.as_slice().expect("standard layout")))
+                .collect();
+            for (&clip, &token) in rows.iter().zip(&next) {
+                if done[clip] {
+                    continue;
+                }
+                if token == self.tokens.eos {
+                    done[clip] = true;
+                    continue;
+                }
+                let output: &mut Vec<i64> = &mut output_tokens[clip];
+                output.push(token);
+                // Detect n-gram repetition: if the last N tokens match a
+                // previous sequence the model is stuck in a loop.
+                if let Some(repeat_len) = find_ngram_repetition(output, 8) {
+                    output.truncate(output.len() - repeat_len);
+                    done[clip] = true;
+                }
             }
-            output_tokens.push(next_token);
-
-            // Detect n-gram repetition: if the last N tokens match a
-            // previous sequence the model is stuck in a loop.
-            if let Some(repeat_len) = find_ngram_repetition(&output_tokens, 8) {
-                output_tokens.truncate(output_tokens.len() - repeat_len);
-                break;
-            }
+            tokens = Array2::from_shape_fn((next.len(), 1), |(row, _)| next[row]);
         }
 
         Ok(output_tokens)
@@ -437,14 +548,29 @@ impl Transcriber for CohereASR {
         channels: u16,
         mode: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
-        if sample_rate != self.preprocessor.sampling_rate as u32 {
-            return Err(Error::Audio(format!(
-                "Audio sample rate {sample_rate} doesn't match expected {}. Please resample your audio first.",
-                self.preprocessor.sampling_rate
-            )));
-        }
+        self.check_sample_rate(sample_rate)?;
         let audio = to_mono(audio, channels);
         self.transcribe(&audio, None, TranscriptMode::Verbatim, mode)
+    }
+
+    fn transcribe_batch(
+        &mut self,
+        clips: Vec<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+        mode: Option<TimestampMode>,
+    ) -> Vec<Result<TranscriptionResult>> {
+        let ready = self
+            .check_sample_rate(sample_rate)
+            .and_then(|()| self.check_timestamps(mode))
+            .and_then(|()| self.prompt(None, TranscriptMode::Verbatim));
+        let prompt = match ready {
+            Ok(prompt) => prompt,
+            Err(e) => return batch::same_error(e, clips.len()),
+        };
+        let clips: Vec<_> = clips.into_iter().map(|c| to_mono(c, channels)).collect();
+        let clips: Vec<&[f32]> = clips.iter().map(Vec::as_slice).collect();
+        self.transcribe_clips(&clips, &prompt, None, mode)
     }
 }
 
@@ -473,28 +599,6 @@ fn chunk_ranges(audio: &[f32]) -> Vec<Range<usize>> {
         chunks.push(start..cut);
         start = cut;
     }
-}
-
-/// Start of the window with the lowest RMS energy among the windows of `audio[start..end]`
-/// that start every 100 ms; the first one on ties.
-fn quietest_window(audio: &[f32], start: usize, end: usize) -> usize {
-    let len = end - start;
-    if len <= ENERGY_WINDOW_SAMPLES {
-        return (start + end) / 2;
-    }
-    let mut quietest = (f64::INFINITY, start);
-    for offset in (0..len - ENERGY_WINDOW_SAMPLES).step_by(ENERGY_WINDOW_SAMPLES) {
-        let window = &audio[start + offset..start + offset + ENERGY_WINDOW_SAMPLES];
-        let power = window
-            .iter()
-            .map(|&x| f64::from(x) * f64::from(x))
-            .sum::<f64>();
-        let energy = (power / ENERGY_WINDOW_SAMPLES as f64).sqrt();
-        if energy < quietest.0 {
-            quietest = (energy, start + offset);
-        }
-    }
-    quietest.1
 }
 
 /// No spaces between words: ja/zh, or with auto language, text that's mostly CJK.
@@ -569,6 +673,7 @@ fn argmax(logits: &[f32]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::ENERGY_WINDOW_SAMPLES;
 
     #[test]
     fn test_argmax() {

@@ -4,6 +4,7 @@ use hound::{WavReader, WavSpec};
 use ndarray::Array2;
 use realfft::RealToComplex;
 use std::f32::consts::PI;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -46,6 +47,9 @@ pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<(Vec<f32>, WavSpec)> {
     Ok((samples, spec))
 }
 
+/// 100 ms.
+pub(crate) const ENERGY_WINDOW_SAMPLES: usize = 1_600;
+
 /// Averages interleaved channels into mono.
 pub(crate) fn to_mono(audio: Vec<f32>, channels: u16) -> Vec<f32> {
     if channels <= 1 {
@@ -55,6 +59,50 @@ pub(crate) fn to_mono(audio: Vec<f32>, channels: u16) -> Vec<f32> {
         .chunks(channels as usize)
         .map(|chunk| chunk.iter().sum::<f32>() / channels as f32)
         .collect()
+}
+
+/// Start of the window with the lowest RMS energy among the windows of `audio[start..end]`
+/// that start every 100 ms; the first one on ties.
+pub(crate) fn quietest_window(audio: &[f32], start: usize, end: usize) -> usize {
+    let len = end - start;
+    if len <= ENERGY_WINDOW_SAMPLES {
+        return (start + end) / 2;
+    }
+    let mut quietest = (f64::INFINITY, start);
+    for offset in (0..len - ENERGY_WINDOW_SAMPLES).step_by(ENERGY_WINDOW_SAMPLES) {
+        let window = &audio[start + offset..start + offset + ENERGY_WINDOW_SAMPLES];
+        let power = window
+            .iter()
+            .map(|&x| f64::from(x) * f64::from(x))
+            .sum::<f64>();
+        let energy = (power / ENERGY_WINDOW_SAMPLES as f64).sqrt();
+        if energy < quietest.0 {
+            quietest = (energy, start + offset);
+        }
+    }
+    quietest.1
+}
+
+/// Cuts audio over `max` samples at quiet spots, into pieces of about the same length. Cuts land
+/// on multiples of `grid`, so `max` has to be at least that long.
+pub(crate) fn split_at_pauses(audio: &[f32], max: usize, grid: usize) -> Vec<Range<usize>> {
+    debug_assert!(max >= grid || audio.len() <= max);
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    loop {
+        let left = audio.len() - start;
+        if left <= max {
+            pieces.push(start..audio.len());
+            return pieces;
+        }
+        let target = left / left.div_ceil(max);
+        let reach = max / 6;
+        let (from, to) = (target - reach, (target + reach).min(max));
+        let quiet = quietest_window(audio, start + from, start + to) + ENERGY_WINDOW_SAMPLES / 2;
+        let cut = (quiet.min(start + max) / grid * grid).max(start + grid);
+        pieces.push(start..cut);
+        start = cut;
+    }
 }
 
 pub fn apply_preemphasis(audio: &[f32], coef: f32) -> Vec<f32> {
@@ -336,5 +384,29 @@ mod tests {
         let freq_bins = n_fft / 2 + 1;
         assert_eq!(spec.shape()[0], freq_bins);
         assert_eq!(spec.shape()[1], audio.len() / hop_length);
+    }
+
+    #[test]
+    fn short_audio_is_not_split() {
+        for len in [0, 480_000] {
+            let pieces = split_at_pauses(&vec![0.1; len], 480_000, 1280);
+            assert_eq!((pieces.len(), pieces[0].clone()), (1, 0..len));
+        }
+    }
+
+    #[test]
+    fn long_audio_is_split_at_pauses() {
+        let max = 480_000;
+        let mut audio = vec![0.5f32; 100 * 16_000 + 7];
+        // pieces of about 25 s, the first cut moves to the pause at 27 s
+        let pause = 27 * 16_000;
+        audio[pause..pause + 3200].fill(0.0);
+        let pieces = split_at_pauses(&audio, max, 1280);
+        assert!((pause..pause + 3200).contains(&pieces[0].end));
+        assert_eq!(pieces[0].start, 0);
+        assert_eq!(pieces.last().unwrap().end, audio.len());
+        assert!(pieces.windows(2).all(|w| w[0].end == w[1].start));
+        assert!(pieces.iter().all(|p| p.start % 1280 == 0));
+        assert!(pieces.iter().all(|p| (max / 3..=max).contains(&p.len())));
     }
 }

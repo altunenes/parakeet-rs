@@ -157,7 +157,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 
 // ---- ndarray <-> burn ----
 
-#[cfg(feature = "multitalker")]
+#[cfg(feature = "sortformer")]
 pub(crate) fn tensor2(a: ndarray::ArrayView2<f32>, device: &Device) -> burn::tensor::Tensor<2> {
     let (x, y) = a.dim();
     let data = a.iter().copied().collect::<Vec<_>>();

@@ -15,7 +15,7 @@ use burn::nn::pool::AvgPool1dConfig;
 #[derive(Module, Debug)]
 pub struct Submodule1 {
     linear1: Linear,
-    constant372: burn::module::Param<Tensor<1>>,
+    constant371: burn::module::Param<Tensor<1>>,
     #[module(skip)]
     device: Device,
 }
@@ -23,7 +23,7 @@ impl Submodule1 {
     #[allow(unused_variables)]
     pub fn new(device: &Device) -> Self {
         let linear1 = LinearConfig::new(1024, 512).with_bias(false).init(device);
-        let constant372: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
+        let constant371: burn::module::Param<Tensor<1>> = burn::module::Param::uninitialized(
             burn::module::ParamId::new(),
             move |device, _require_grad| Tensor::<
                 1,
@@ -37,7 +37,7 @@ impl Submodule1 {
         );
         Self {
             linear1,
-            constant372,
+            constant371,
             device: device.clone(),
         }
     }
@@ -47,9 +47,9 @@ impl Submodule1 {
         chunk: Tensor<3>,
         spkcache: Tensor<3>,
         fifo: Tensor<3>,
+        fifo_lengths: Tensor<1, Int>,
         chunk_lengths: Tensor<1, Int>,
         spkcache_lengths: Tensor<1, Int>,
-        fifo_lengths: Tensor<1, Int>,
     ) -> (
         i64,
         [i64; 1],
@@ -79,7 +79,7 @@ impl Submodule1 {
         };
         let squeeze1_out1 = shape2_out1[0] as i64;
         let shape3_out1: [i64; 1] = {
-            let axes = &spkcache.clone().dims()[0..1];
+            let axes = &spkcache.clone().dims()[1..2];
             let mut output = [0i64; 1];
             for i in 0..1 {
                 output[i] = axes[i] as i64;
@@ -88,7 +88,7 @@ impl Submodule1 {
         };
         let squeeze2_out1 = shape3_out1[0] as i64;
         let shape4_out1: [i64; 1] = {
-            let axes = &spkcache.clone().dims()[1..2];
+            let axes = &fifo.clone().dims()[1..2];
             let mut output = [0i64; 1];
             for i in 0..1 {
                 output[i] = axes[i] as i64;
@@ -97,7 +97,7 @@ impl Submodule1 {
         };
         let squeeze3_out1 = shape4_out1[0] as i64;
         let shape5_out1: [i64; 1] = {
-            let axes = &fifo.clone().dims()[1..2];
+            let axes = &fifo_lengths.clone().dims()[0..1];
             let mut output = [0i64; 1];
             for i in 0..1 {
                 output[i] = axes[i] as i64;
@@ -105,69 +105,134 @@ impl Submodule1 {
             output
         };
         let squeeze4_out1 = shape5_out1[0] as i64;
+        let constant368_out1 = 7i64;
+        let add1_out1 = constant368_out1 + squeeze1_out1;
         let constant369_out1 = 8i64;
-        let mod1_out1 = squeeze1_out1.rem_euclid(constant369_out1);
-        let constant370_out1 = -1i64;
-        let mul1_out1 = constant370_out1 * mod1_out1;
-        let add1_out1 = constant369_out1 + mul1_out1;
-        let mod2_out1 = add1_out1.rem_euclid(constant369_out1);
-        let add2_out1 = squeeze1_out1 + mod2_out1;
-        let div1_out1 = add2_out1 / constant369_out1;
-        let add3_out1 = squeeze3_out1 + squeeze4_out1;
-        let add4_out1 = add3_out1 + div1_out1;
-        let unsqueeze1_out1 = [div1_out1 as i64];
-        let constant371_out1: [i64; 1] = [1024i64];
-        let concat1_out1: [i64; 3usize] = [
-            &shape1_out1[..],
+        let div1_out1 = add1_out1 / constant369_out1;
+        let add2_out1 = squeeze2_out1 + squeeze3_out1;
+        let add3_out1 = add2_out1 + div1_out1;
+        let mul1_out1 = div1_out1 * constant369_out1;
+        let sub1_out1 = mul1_out1 - squeeze1_out1;
+        let unsqueeze1_out1 = [sub1_out1 as i64];
+        let constant235_out1: [i64; 1] = [0i64];
+        let concat1_out1: [i64; 6usize] = [
+            &constant235_out1[..],
+            &constant235_out1[..],
+            &constant235_out1[..],
+            &constant235_out1[..],
             &unsqueeze1_out1[..],
-            &constant371_out1[..],
+            &constant235_out1[..],
         ]
             .concat()
             .try_into()
             .unwrap();
-        let reshape1_out1 = chunk.reshape(concat1_out1);
-        let linear1_out1 = self.linear1.forward(reshape1_out1);
-        let add5_out1 = chunk_lengths.add_scalar(constant369_out1);
-        let constant232_out1 = 1i64;
-        let sub1_out1 = add5_out1.sub_scalar(constant232_out1);
-        let constant231_out1 = 0i64;
-        let less1_out1 = sub1_out1.clone().lower_elem(constant231_out1);
-        let constant230_out1 = true;
-        let equal1_out1 = less1_out1.equal_elem(constant230_out1);
-        let mod3_out1 = sub1_out1.clone().remainder_scalar(constant369_out1);
-        let cast1_out1 = mod3_out1.bool();
-        let and1_out1 = equal1_out1.bool_and(cast1_out1);
-        let cast2_out1 = and1_out1.int().cast(burn::tensor::DType::I64);
-        let div2_out1 = sub1_out1.div_scalar(constant369_out1);
-        let sub2_out1 = div2_out1.sub(cast2_out1);
-        let unsqueeze2_out1: Tensor<2, Int> = spkcache_lengths
-            .clone()
-            .unsqueeze_dims::<2>(&[0]);
-        let unsqueeze3_out1: Tensor<2, Int> = fifo_lengths
-            .clone()
-            .unsqueeze_dims::<2>(&[0]);
-        let unsqueeze4_out1: Tensor<2, Int> = sub2_out1
-            .clone()
-            .unsqueeze_dims::<2>(&[0]);
-        let concat2_out1 = burn::tensor::Tensor::cat(
-            [unsqueeze2_out1, unsqueeze3_out1, unsqueeze4_out1].into(),
-            0,
-        );
-        let reducesum1_out1 = {
-            concat2_out1.sum_dim(0usize).squeeze_dims::<1usize>(&[0])
-        };
-        let mul2_out1 = squeeze2_out1 * add4_out1;
-        let add6_out1 = mul2_out1 + constant232_out1;
-        let unsqueeze5_out1 = [add6_out1 as i64];
-        let constant373_out1: [i64; 1] = [512i64];
-        let concat3_out1: [i64; 2usize] = [&unsqueeze5_out1[..], &constant373_out1[..]]
+        let pad1_out1 = chunk
+            .pad(
+                [
+                    (
+                        usize::try_from(concat1_out1[0usize])
+                            .unwrap_or_else(|_| {
+                                panic!(
+                                    "Pad: negative pad value {} at index {}",
+                                    concat1_out1[0usize], 0usize
+                                )
+                            }),
+                        usize::try_from(concat1_out1[3usize])
+                            .unwrap_or_else(|_| {
+                                panic!(
+                                    "Pad: negative pad value {} at index {}",
+                                    concat1_out1[3usize], 3usize
+                                )
+                            }),
+                    ),
+                    (
+                        usize::try_from(concat1_out1[1usize])
+                            .unwrap_or_else(|_| {
+                                panic!(
+                                    "Pad: negative pad value {} at index {}",
+                                    concat1_out1[1usize], 1usize
+                                )
+                            }),
+                        usize::try_from(concat1_out1[4usize])
+                            .unwrap_or_else(|_| {
+                                panic!(
+                                    "Pad: negative pad value {} at index {}",
+                                    concat1_out1[4usize], 4usize
+                                )
+                            }),
+                    ),
+                    (
+                        usize::try_from(concat1_out1[2usize])
+                            .unwrap_or_else(|_| {
+                                panic!(
+                                    "Pad: negative pad value {} at index {}",
+                                    concat1_out1[2usize], 2usize
+                                )
+                            }),
+                        usize::try_from(concat1_out1[5usize])
+                            .unwrap_or_else(|_| {
+                                panic!(
+                                    "Pad: negative pad value {} at index {}",
+                                    concat1_out1[5usize], 5usize
+                                )
+                            }),
+                    ),
+                ],
+                burn::tensor::ops::PadMode::Constant(0f32),
+            );
+        let unsqueeze2_out1 = [div1_out1 as i64];
+        let constant370_out1: [i64; 1] = [1024i64];
+        let concat2_out1: [i64; 3usize] = [
+            &shape1_out1[..],
+            &unsqueeze2_out1[..],
+            &constant370_out1[..],
+        ]
             .concat()
             .try_into()
             .unwrap();
-        let constant372_out1 = self.constant372.val();
+        let reshape1_out1 = pad1_out1.reshape(concat2_out1);
+        let linear1_out1 = self.linear1.forward(reshape1_out1);
+        let add4_out1 = chunk_lengths.add_scalar(constant369_out1);
+        let constant232_out1 = 1i64;
+        let sub2_out1 = add4_out1.sub_scalar(constant232_out1);
+        let constant231_out1 = 0i64;
+        let less1_out1 = sub2_out1.clone().lower_elem(constant231_out1);
+        let constant230_out1 = true;
+        let equal1_out1 = less1_out1.equal_elem(constant230_out1);
+        let mod1_out1 = sub2_out1.clone().remainder_scalar(constant369_out1);
+        let cast1_out1 = mod1_out1.bool();
+        let and1_out1 = equal1_out1.bool_and(cast1_out1);
+        let cast2_out1 = and1_out1.int().cast(burn::tensor::DType::I64);
+        let div2_out1 = sub2_out1.div_scalar(constant369_out1);
+        let sub3_out1 = div2_out1.sub(cast2_out1);
+        let unsqueeze3_out1: Tensor<2, Int> = spkcache_lengths
+            .clone()
+            .unsqueeze_dims::<2>(&[0]);
+        let unsqueeze4_out1: Tensor<2, Int> = fifo_lengths
+            .clone()
+            .unsqueeze_dims::<2>(&[0]);
+        let unsqueeze5_out1: Tensor<2, Int> = sub3_out1
+            .clone()
+            .unsqueeze_dims::<2>(&[0]);
+        let concat3_out1 = burn::tensor::Tensor::cat(
+            [unsqueeze3_out1, unsqueeze4_out1, unsqueeze5_out1].into(),
+            0,
+        );
+        let reducesum1_out1 = {
+            concat3_out1.sum_dim(0usize).squeeze_dims::<1usize>(&[0])
+        };
+        let mul2_out1 = squeeze4_out1 * add3_out1;
+        let add5_out1 = mul2_out1 + constant232_out1;
+        let unsqueeze6_out1 = [add5_out1 as i64];
+        let constant372_out1: [i64; 1] = [512i64];
+        let concat4_out1: [i64; 2usize] = [&unsqueeze6_out1[..], &constant372_out1[..]]
+            .concat()
+            .try_into()
+            .unwrap();
+        let constant371_out1 = self.constant371.val();
         let expand1_out1 = {
-            let shape: [i64; 2] = concat3_out1;
-            constant372_out1.expand(shape)
+            let shape: [i64; 2] = concat4_out1;
+            constant371_out1.expand(shape)
         };
         let expand2_out1 = {
             let input = Tensor::<
@@ -177,9 +242,25 @@ impl Submodule1 {
                 burn::tensor::TensorData::from([constant231_out1]),
                 (&self.device, burn::tensor::DType::I64),
             );
-            input.expand(shape3_out1)
+            input.expand(shape5_out1)
         };
         let range1_out1 = {
+            let start = 0i64;
+            let delta = 1i64;
+            assert!(delta != 0);
+            let n = (((squeeze4_out1 as i128 - start as i128) as f64) / delta as f64)
+                .ceil()
+                .max(0.0) as i64;
+            Tensor::arange(0..n, &self.device)
+                .cast(burn::tensor::DType::I64)
+                .mul_scalar(delta)
+                .add_scalar(start)
+        };
+        let unsqueeze7_out1: Tensor<2, Int> = range1_out1
+            .clone()
+            .unsqueeze_dims::<2>(&[1]);
+        let mul3_out1 = unsqueeze7_out1.mul_scalar(add3_out1);
+        let range2_out1 = {
             let start = 0i64;
             let delta = 1i64;
             assert!(delta != 0);
@@ -191,32 +272,16 @@ impl Submodule1 {
                 .mul_scalar(delta)
                 .add_scalar(start)
         };
-        let unsqueeze6_out1: Tensor<2, Int> = range1_out1
+        let unsqueeze8_out1: Tensor<2, Int> = range2_out1.unsqueeze_dims::<2>(&[0]);
+        let unsqueeze9_out1: Tensor<2, Int> = spkcache_lengths
             .clone()
             .unsqueeze_dims::<2>(&[1]);
-        let mul3_out1 = unsqueeze6_out1.mul_scalar(add4_out1);
-        let range2_out1 = {
-            let start = 0i64;
-            let delta = 1i64;
-            assert!(delta != 0);
-            let n = (((squeeze3_out1 as i128 - start as i128) as f64) / delta as f64)
-                .ceil()
-                .max(0.0) as i64;
-            Tensor::arange(0..n, &self.device)
-                .cast(burn::tensor::DType::I64)
-                .mul_scalar(delta)
-                .add_scalar(start)
-        };
-        let unsqueeze7_out1: Tensor<2, Int> = range2_out1.unsqueeze_dims::<2>(&[0]);
-        let unsqueeze8_out1: Tensor<2, Int> = spkcache_lengths
+        let less2_out1 = unsqueeze8_out1.clone().lower(unsqueeze9_out1);
+        let unsqueeze10_out1: Tensor<2, Int> = expand2_out1
             .clone()
             .unsqueeze_dims::<2>(&[1]);
-        let less2_out1 = unsqueeze7_out1.clone().lower(unsqueeze8_out1);
-        let unsqueeze9_out1: Tensor<2, Int> = expand2_out1
-            .clone()
-            .unsqueeze_dims::<2>(&[1]);
-        let add7_out1 = mul3_out1.clone().add(unsqueeze9_out1);
-        let add8_out1 = add7_out1.add(unsqueeze7_out1);
+        let add6_out1 = mul3_out1.clone().add(unsqueeze10_out1);
+        let add7_out1 = add6_out1.add(unsqueeze8_out1);
         let where1_out1 = Tensor::<
             1,
             burn::tensor::Int,
@@ -225,13 +290,13 @@ impl Submodule1 {
                 (&self.device, burn::tensor::DType::I64),
             )
             .reshape([1, 1])
-            .mask_where(less2_out1, add8_out1);
+            .mask_where(less2_out1, add7_out1);
         let reshape2_out1 = where1_out1.reshape([-1]);
         let reshape3_out1 = spkcache.reshape([-1, 512]);
-        let unsqueeze10_out1: Tensor<2, Int> = reshape2_out1.unsqueeze_dims::<2>(&[-1]);
+        let unsqueeze11_out1: Tensor<2, Int> = reshape2_out1.unsqueeze_dims::<2>(&[-1]);
         let scatternd1_out1 = {
             let data_dims = expand1_out1.dims();
-            let indices_i64 = unsqueeze10_out1.cast(burn::tensor::DType::I64);
+            let indices_i64 = unsqueeze11_out1.cast(burn::tensor::DType::I64);
             let idx_dims = indices_i64.dims();
             let k = idx_dims[2 - 1];
             let mut dim_sizes: alloc::vec::Vec<i64> = alloc::vec::Vec::with_capacity(k);
@@ -258,12 +323,12 @@ impl Submodule1 {
                     burn::tensor::IndexingUpdateOp::Assign,
                 )
         };
-        let add9_out1 = expand2_out1.add(spkcache_lengths);
+        let add8_out1 = expand2_out1.add(spkcache_lengths);
         let range3_out1 = {
             let start = 0i64;
             let delta = 1i64;
             assert!(delta != 0);
-            let n = (((squeeze4_out1 as i128 - start as i128) as f64) / delta as f64)
+            let n = (((squeeze3_out1 as i128 - start as i128) as f64) / delta as f64)
                 .ceil()
                 .max(0.0) as i64;
             Tensor::arange(0..n, &self.device)
@@ -271,16 +336,16 @@ impl Submodule1 {
                 .mul_scalar(delta)
                 .add_scalar(start)
         };
-        let unsqueeze11_out1: Tensor<2, Int> = range3_out1.unsqueeze_dims::<2>(&[0]);
-        let unsqueeze12_out1: Tensor<2, Int> = fifo_lengths
+        let unsqueeze12_out1: Tensor<2, Int> = range3_out1.unsqueeze_dims::<2>(&[0]);
+        let unsqueeze13_out1: Tensor<2, Int> = fifo_lengths
             .clone()
             .unsqueeze_dims::<2>(&[1]);
-        let less3_out1 = unsqueeze11_out1.clone().lower(unsqueeze12_out1);
-        let unsqueeze13_out1: Tensor<2, Int> = add9_out1
+        let less3_out1 = unsqueeze12_out1.clone().lower(unsqueeze13_out1);
+        let unsqueeze14_out1: Tensor<2, Int> = add8_out1
             .clone()
             .unsqueeze_dims::<2>(&[1]);
-        let add10_out1 = mul3_out1.clone().add(unsqueeze13_out1);
-        let add11_out1 = add10_out1.add(unsqueeze11_out1);
+        let add9_out1 = mul3_out1.clone().add(unsqueeze14_out1);
+        let add10_out1 = add9_out1.add(unsqueeze12_out1);
         let where2_out1 = Tensor::<
             1,
             burn::tensor::Int,
@@ -289,7 +354,7 @@ impl Submodule1 {
                 (&self.device, burn::tensor::DType::I64),
             )
             .reshape([1, 1])
-            .mask_where(less3_out1, add11_out1);
+            .mask_where(less3_out1, add10_out1);
         let reshape4_out1 = where2_out1.reshape([-1]);
         let reshape5_out1 = fifo.reshape([-1, 512]);
         let shape6_out1: [i64; 1] = {
@@ -300,13 +365,13 @@ impl Submodule1 {
             }
             output
         };
-        let concat4_out1: [i64; 2usize] = [&shape6_out1[..], &constant373_out1[..]]
+        let concat5_out1: [i64; 2usize] = [&shape6_out1[..], &constant372_out1[..]]
             .concat()
             .try_into()
             .unwrap();
-        let unsqueeze14_out1: Tensor<2, Int> = reshape4_out1.unsqueeze_dims::<2>(&[-1]);
+        let unsqueeze15_out1: Tensor<2, Int> = reshape4_out1.unsqueeze_dims::<2>(&[-1]);
         let expand3_out1 = {
-            let onnx_shape: [i64; 2usize] = concat4_out1;
+            let onnx_shape: [i64; 2usize] = concat5_out1;
             let input_dims = reshape5_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
@@ -320,7 +385,7 @@ impl Submodule1 {
         };
         let scatternd2_out1 = {
             let data_dims = scatternd1_out1.dims();
-            let indices_i64 = unsqueeze14_out1.cast(burn::tensor::DType::I64);
+            let indices_i64 = unsqueeze15_out1.cast(burn::tensor::DType::I64);
             let idx_dims = indices_i64.dims();
             let k = idx_dims[2 - 1];
             let mut dim_sizes: alloc::vec::Vec<i64> = alloc::vec::Vec::with_capacity(k);
@@ -347,7 +412,7 @@ impl Submodule1 {
                     burn::tensor::IndexingUpdateOp::Assign,
                 )
         };
-        let add12_out1 = add9_out1.add(fifo_lengths);
+        let add11_out1 = add8_out1.add(fifo_lengths);
         let range4_out1 = {
             let start = 0i64;
             let delta = 1i64;
@@ -360,14 +425,14 @@ impl Submodule1 {
                 .mul_scalar(delta)
                 .add_scalar(start)
         };
-        let unsqueeze15_out1: Tensor<2, Int> = range4_out1.unsqueeze_dims::<2>(&[0]);
-        let unsqueeze16_out1: Tensor<2, Int> = sub2_out1
+        let unsqueeze16_out1: Tensor<2, Int> = range4_out1.unsqueeze_dims::<2>(&[0]);
+        let unsqueeze17_out1: Tensor<2, Int> = sub3_out1
             .clone()
             .unsqueeze_dims::<2>(&[1]);
-        let less4_out1 = unsqueeze15_out1.clone().lower(unsqueeze16_out1);
-        let unsqueeze17_out1: Tensor<2, Int> = add12_out1.unsqueeze_dims::<2>(&[1]);
-        let add13_out1 = mul3_out1.add(unsqueeze17_out1);
-        let add14_out1 = add13_out1.add(unsqueeze15_out1);
+        let less4_out1 = unsqueeze16_out1.clone().lower(unsqueeze17_out1);
+        let unsqueeze18_out1: Tensor<2, Int> = add11_out1.unsqueeze_dims::<2>(&[1]);
+        let add12_out1 = mul3_out1.add(unsqueeze18_out1);
+        let add13_out1 = add12_out1.add(unsqueeze16_out1);
         let where3_out1 = Tensor::<
             1,
             burn::tensor::Int,
@@ -376,7 +441,7 @@ impl Submodule1 {
                 (&self.device, burn::tensor::DType::I64),
             )
             .reshape([1, 1])
-            .mask_where(less4_out1, add14_out1);
+            .mask_where(less4_out1, add13_out1);
         let reshape6_out1 = where3_out1.reshape([-1]);
         let reshape7_out1 = linear1_out1.clone().reshape([-1, 512]);
         let shape7_out1: [i64; 1] = {
@@ -387,13 +452,13 @@ impl Submodule1 {
             }
             output
         };
-        let concat5_out1: [i64; 2usize] = [&shape7_out1[..], &constant373_out1[..]]
+        let concat6_out1: [i64; 2usize] = [&shape7_out1[..], &constant372_out1[..]]
             .concat()
             .try_into()
             .unwrap();
-        let unsqueeze18_out1: Tensor<2, Int> = reshape6_out1.unsqueeze_dims::<2>(&[-1]);
+        let unsqueeze19_out1: Tensor<2, Int> = reshape6_out1.unsqueeze_dims::<2>(&[-1]);
         let expand4_out1 = {
-            let onnx_shape: [i64; 2usize] = concat5_out1;
+            let onnx_shape: [i64; 2usize] = concat6_out1;
             let input_dims = reshape7_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
@@ -407,7 +472,7 @@ impl Submodule1 {
         };
         let scatternd3_out1 = {
             let data_dims = scatternd2_out1.dims();
-            let indices_i64 = unsqueeze18_out1.cast(burn::tensor::DType::I64);
+            let indices_i64 = unsqueeze19_out1.cast(burn::tensor::DType::I64);
             let idx_dims = indices_i64.dims();
             let k = idx_dims[2 - 1];
             let mut dim_sizes: alloc::vec::Vec<i64> = alloc::vec::Vec::with_capacity(k);
@@ -434,18 +499,18 @@ impl Submodule1 {
                     burn::tensor::IndexingUpdateOp::Assign,
                 )
         };
-        let unsqueeze19_out1 = [mul2_out1 as i64];
-        let slice1_out1 = scatternd3_out1.slice(s![0..unsqueeze19_out1[0], ..]);
+        let unsqueeze20_out1 = [mul2_out1 as i64];
+        let slice1_out1 = scatternd3_out1.slice(s![0..unsqueeze20_out1[0], ..]);
         (
-            add4_out1,
-            shape3_out1,
-            constant373_out1,
+            add3_out1,
+            shape5_out1,
+            constant372_out1,
             slice1_out1,
             range1_out1,
             reducesum1_out1,
             constant369_out1,
             linear1_out1,
-            sub2_out1,
+            sub3_out1,
         )
     }
 }
@@ -528,34 +593,33 @@ impl Submodule2 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add4_out1: i64,
-        shape3_out1: [i64; 1],
-        constant373_out1: [i64; 1],
+        add3_out1: i64,
+        shape5_out1: [i64; 1],
+        constant372_out1: [i64; 1],
         slice1_out1: Tensor<2>,
         range1_out1: Tensor<1, Int>,
         reducesum1_out1: Tensor<1, Int>,
     ) -> (
         Tensor<3>,
         [i64; 5],
-        Tensor<4>,
-        Tensor<4>,
+        Tensor<3>,
+        Tensor<3>,
         Tensor<4, Bool>,
         [i64; 3],
-        [i64; 1],
         [i64; 1],
         Tensor<1, Int>,
         [i64; 1],
     ) {
-        let unsqueeze20_out1 = [add4_out1 as i64];
-        let concat6_out1: [i64; 3usize] = [
-            &shape3_out1[..],
-            &unsqueeze20_out1[..],
-            &constant373_out1[..],
+        let unsqueeze21_out1 = [add3_out1 as i64];
+        let concat7_out1: [i64; 3usize] = [
+            &shape5_out1[..],
+            &unsqueeze21_out1[..],
+            &constant372_out1[..],
         ]
             .concat()
             .try_into()
             .unwrap();
-        let reshape8_out1 = slice1_out1.reshape(concat6_out1);
+        let reshape8_out1 = slice1_out1.reshape(concat7_out1);
         let layernormalization1_out1 = {
             let dtype = reshape8_out1.dtype();
             self.layernormalization1
@@ -567,7 +631,7 @@ impl Submodule2 {
             let start = 0i64;
             let delta = 1i64;
             assert!(delta != 0);
-            let n = (((add4_out1 as i128 - start as i128) as f64) / delta as f64)
+            let n = (((add3_out1 as i128 - start as i128) as f64) / delta as f64)
                 .ceil()
                 .max(0.0) as i64;
             Tensor::arange(0..n, &self.device)
@@ -576,10 +640,10 @@ impl Submodule2 {
                 .add_scalar(start)
         };
         let reshape10_out1 = range5_out1.clone().reshape([1, 1, 1, -1]);
-        let unsqueeze21_out1: Tensor<5, Int> = reshape9_out1.unsqueeze_dims::<5>(&[-1]);
+        let unsqueeze22_out1: Tensor<5, Int> = reshape9_out1.unsqueeze_dims::<5>(&[-1]);
         let gathernd1_out1 = {
             let data_dims = reducesum1_out1.dims();
-            let indices_i64 = unsqueeze21_out1.cast(burn::tensor::DType::I64);
+            let indices_i64 = unsqueeze22_out1.cast(burn::tensor::DType::I64);
             let idx_dims = indices_i64.dims();
             let k = idx_dims[5 - 1];
             let mut dim_sizes: alloc::vec::Vec<i64> = alloc::vec::Vec::with_capacity(k);
@@ -603,18 +667,18 @@ impl Submodule2 {
             reducesum1_out1.gather_nd(aug_indices)
         };
         let less5_out1 = reshape10_out1.lower(gathernd1_out1);
-        let constant374_out1: [i64; 1] = [1i64];
-        let concat7_out1: [i64; 4usize] = [
-            &shape3_out1[..],
-            &constant374_out1[..],
-            &unsqueeze20_out1[..],
-            &unsqueeze20_out1[..],
+        let constant373_out1: [i64; 1] = [1i64];
+        let concat8_out1: [i64; 4usize] = [
+            &shape5_out1[..],
+            &constant373_out1[..],
+            &unsqueeze21_out1[..],
+            &unsqueeze21_out1[..],
         ]
             .concat()
             .try_into()
             .unwrap();
         let expand5_out1 = {
-            let onnx_shape: [i64; 4usize] = concat7_out1;
+            let onnx_shape: [i64; 4usize] = concat8_out1;
             let input_dims = less5_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
@@ -634,53 +698,77 @@ impl Submodule2 {
         };
         let linear2_out1 = self.linear2.forward(layernormalization2_out1);
         let constant241_out1: [i64; 1] = [3i64];
-        let constant375_out1: [i64; 1] = [8i64];
-        let constant376_out1: [i64; 1] = [64i64];
-        let concat8_out1: [i64; 5usize] = [
-            &shape3_out1[..],
-            &unsqueeze20_out1[..],
+        let constant374_out1: [i64; 1] = [8i64];
+        let constant375_out1: [i64; 1] = [64i64];
+        let concat9_out1: [i64; 5usize] = [
+            &shape5_out1[..],
+            &unsqueeze21_out1[..],
             &constant241_out1[..],
+            &constant374_out1[..],
             &constant375_out1[..],
-            &constant376_out1[..],
         ]
             .concat()
             .try_into()
             .unwrap();
-        let reshape11_out1 = linear2_out1.reshape(concat8_out1);
-        let transpose1_out1 = reshape11_out1.permute([2, 0, 3, 1, 4]);
-        let slice2_out1 = transpose1_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze5_out1 = slice2_out1.squeeze_dims::<4>(&[0]);
-        let slice3_out1 = transpose1_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze6_out1 = slice3_out1.squeeze_dims::<4>(&[0]);
-        let slice4_out1 = transpose1_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze7_out1 = slice4_out1.squeeze_dims::<4>(&[0]);
+        let reshape11_out1 = linear2_out1.reshape(concat9_out1);
+        let slice2_out1 = reshape11_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze5_out1 = slice2_out1.squeeze_dims::<4>(&[2]);
+        let slice3_out1 = reshape11_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze6_out1 = slice3_out1.squeeze_dims::<4>(&[2]);
+        let slice4_out1 = reshape11_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze7_out1 = slice4_out1.squeeze_dims::<4>(&[2]);
+        let reshape12_out1 = range5_out1.clone().reshape([-1]);
         let constant227_out1 = self.constant227.val();
-        let slice5_out1 = constant227_out1.slice(s![0..unsqueeze20_out1[0], ..]);
-        let reshape12_out1 = slice5_out1.reshape([1, 1, -1, 64]);
+        let gather1_out1 = {
+            let axis_size = constant227_out1.dims()[0] as i64;
+            let negative = reshape12_out1.clone().clone().lower_elem(0i64);
+            let corrected = reshape12_out1.clone().clone() + axis_size;
+            let indices = reshape12_out1.clone().mask_where(negative, corrected);
+            constant227_out1.take::<1, 2>(0, indices)
+        };
+        let unsqueeze23_out1: Tensor<3> = gather1_out1.unsqueeze_dims::<3>(&[1]);
         let constant228_out1 = self.constant228.val();
-        let slice6_out1 = constant228_out1.slice(s![0..unsqueeze20_out1[0], ..]);
-        let reshape13_out1 = slice6_out1.reshape([1, 1, -1, 64]);
-        let mul4_out1 = squeeze5_out1.clone().mul(reshape12_out1.clone());
-        let slice7_out1 = squeeze5_out1.clone().slice(s![.., .., .., 32..]);
-        let neg1_out1 = slice7_out1.neg();
-        let slice8_out1 = squeeze5_out1.slice(s![.., .., .., 0..32]);
-        let concat9_out1 = burn::tensor::Tensor::cat([neg1_out1, slice8_out1].into(), 3);
-        let mul5_out1 = concat9_out1.mul(reshape13_out1.clone());
-        let add15_out1 = mul4_out1.add(mul5_out1);
-        let mul6_out1 = squeeze6_out1.clone().mul(reshape12_out1.clone());
-        let slice9_out1 = squeeze6_out1.clone().slice(s![.., .., .., 32..]);
-        let neg2_out1 = slice9_out1.neg();
-        let slice10_out1 = squeeze6_out1.slice(s![.., .., .., 0..32]);
+        let gather2_out1 = {
+            let axis_size = constant228_out1.dims()[0] as i64;
+            let negative = reshape12_out1.clone().lower_elem(0i64);
+            let corrected = reshape12_out1.clone() + axis_size;
+            let indices = reshape12_out1.mask_where(negative, corrected);
+            constant228_out1.take::<1, 2>(0, indices)
+        };
+        let unsqueeze24_out1: Tensor<3> = gather2_out1.unsqueeze_dims::<3>(&[1]);
+        let mul4_out1 = squeeze5_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice5_out1 = squeeze5_out1.clone().slice(s![.., .., .., 32..]);
+        let neg1_out1 = slice5_out1.neg();
+        let slice6_out1 = squeeze5_out1.slice(s![.., .., .., 0..32]);
         let concat10_out1 = burn::tensor::Tensor::cat(
-            [neg2_out1, slice10_out1].into(),
+            [neg1_out1, slice6_out1].into(),
             3,
         );
-        let mul7_out1 = concat10_out1.mul(reshape13_out1.clone());
-        let add16_out1 = mul6_out1.add(mul7_out1);
+        let mul5_out1 = concat10_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add14_out1 = mul4_out1.add(mul5_out1);
+        let mul6_out1 = squeeze6_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice7_out1 = squeeze6_out1.clone().slice(s![.., .., .., 32..]);
+        let neg2_out1 = slice7_out1.neg();
+        let slice8_out1 = squeeze6_out1.slice(s![.., .., .., 0..32]);
+        let concat11_out1 = burn::tensor::Tensor::cat(
+            [neg2_out1, slice8_out1].into(),
+            3,
+        );
+        let mul7_out1 = concat11_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add15_out1 = mul6_out1.add(mul7_out1);
+        let transpose1_out1 = add14_out1.permute([0, 2, 1, 3]);
+        let transpose2_out1 = add15_out1.permute([0, 2, 1, 3]);
+        let transpose3_out1 = squeeze7_out1.permute([0, 2, 1, 3]);
         let (attention1_out1,) = {
-            let q = add15_out1;
-            let k = add16_out1;
-            let v = squeeze7_out1;
+            let q = transpose1_out1;
+            let k = transpose2_out1;
+            let v = transpose3_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention1_out1 = burn::tensor::module::attention(
@@ -701,59 +789,67 @@ impl Submodule2 {
             };
             (attention1_out1,)
         };
-        let transpose2_out1 = attention1_out1.permute([0, 2, 1, 3]);
-        let reshape14_out1 = transpose2_out1.reshape(concat6_out1);
-        let linear3_out1 = self.linear3.forward(reshape14_out1);
-        let add17_out1 = layernormalization1_out1.add(linear3_out1);
+        let transpose4_out1 = attention1_out1.permute([0, 2, 1, 3]);
+        let reshape13_out1 = transpose4_out1.reshape(concat7_out1);
+        let linear3_out1 = self.linear3.forward(reshape13_out1);
+        let add16_out1 = layernormalization1_out1.add(linear3_out1);
         let layernormalization3_out1 = {
-            let dtype = add17_out1.clone().dtype();
+            let dtype = add16_out1.clone().dtype();
             self.layernormalization3
-                .forward(add17_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add16_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear4_out1 = self.linear4.forward(layernormalization3_out1);
         let gelu1_out1 = burn::tensor::activation::gelu(linear4_out1);
         let linear5_out1 = self.linear5.forward(gelu1_out1);
-        let add18_out1 = add17_out1.add(linear5_out1);
+        let add17_out1 = add16_out1.add(linear5_out1);
         let layernormalization4_out1 = {
-            let dtype = add18_out1.clone().dtype();
+            let dtype = add17_out1.clone().dtype();
             self.layernormalization4
-                .forward(add18_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add17_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear6_out1 = self.linear6.forward(layernormalization4_out1);
-        let reshape15_out1 = linear6_out1.reshape(concat8_out1);
-        let transpose3_out1 = reshape15_out1.permute([2, 0, 3, 1, 4]);
-        let slice11_out1 = transpose3_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze8_out1 = slice11_out1.squeeze_dims::<4>(&[0]);
-        let slice12_out1 = transpose3_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze9_out1 = slice12_out1.squeeze_dims::<4>(&[0]);
-        let slice13_out1 = transpose3_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze10_out1 = slice13_out1.squeeze_dims::<4>(&[0]);
-        let mul8_out1 = squeeze8_out1.clone().mul(reshape12_out1.clone());
-        let slice14_out1 = squeeze8_out1.clone().slice(s![.., .., .., 32..]);
-        let neg3_out1 = slice14_out1.neg();
-        let slice15_out1 = squeeze8_out1.slice(s![.., .., .., 0..32]);
-        let concat11_out1 = burn::tensor::Tensor::cat(
-            [neg3_out1, slice15_out1].into(),
-            3,
-        );
-        let mul9_out1 = concat11_out1.mul(reshape13_out1.clone());
-        let add19_out1 = mul8_out1.add(mul9_out1);
-        let mul10_out1 = squeeze9_out1.clone().mul(reshape12_out1.clone());
-        let slice16_out1 = squeeze9_out1.clone().slice(s![.., .., .., 32..]);
-        let neg4_out1 = slice16_out1.neg();
-        let slice17_out1 = squeeze9_out1.slice(s![.., .., .., 0..32]);
+        let reshape14_out1 = linear6_out1.reshape(concat9_out1);
+        let slice9_out1 = reshape14_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze8_out1 = slice9_out1.squeeze_dims::<4>(&[2]);
+        let slice10_out1 = reshape14_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze9_out1 = slice10_out1.squeeze_dims::<4>(&[2]);
+        let slice11_out1 = reshape14_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze10_out1 = slice11_out1.squeeze_dims::<4>(&[2]);
+        let mul8_out1 = squeeze8_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice12_out1 = squeeze8_out1.clone().slice(s![.., .., .., 32..]);
+        let neg3_out1 = slice12_out1.neg();
+        let slice13_out1 = squeeze8_out1.slice(s![.., .., .., 0..32]);
         let concat12_out1 = burn::tensor::Tensor::cat(
-            [neg4_out1, slice17_out1].into(),
+            [neg3_out1, slice13_out1].into(),
             3,
         );
-        let mul11_out1 = concat12_out1.mul(reshape13_out1.clone());
-        let add20_out1 = mul10_out1.add(mul11_out1);
+        let mul9_out1 = concat12_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add18_out1 = mul8_out1.add(mul9_out1);
+        let mul10_out1 = squeeze9_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice14_out1 = squeeze9_out1.clone().slice(s![.., .., .., 32..]);
+        let neg4_out1 = slice14_out1.neg();
+        let slice15_out1 = squeeze9_out1.slice(s![.., .., .., 0..32]);
+        let concat13_out1 = burn::tensor::Tensor::cat(
+            [neg4_out1, slice15_out1].into(),
+            3,
+        );
+        let mul11_out1 = concat13_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add19_out1 = mul10_out1.add(mul11_out1);
+        let transpose5_out1 = add18_out1.permute([0, 2, 1, 3]);
+        let transpose6_out1 = add19_out1.permute([0, 2, 1, 3]);
+        let transpose7_out1 = squeeze10_out1.permute([0, 2, 1, 3]);
         let (attention2_out1,) = {
-            let q = add19_out1;
-            let k = add20_out1;
-            let v = squeeze10_out1;
+            let q = transpose5_out1;
+            let k = transpose6_out1;
+            let v = transpose7_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention2_out1 = burn::tensor::module::attention(
@@ -774,21 +870,20 @@ impl Submodule2 {
             };
             (attention2_out1,)
         };
-        let transpose4_out1 = attention2_out1.permute([0, 2, 1, 3]);
-        let reshape16_out1 = transpose4_out1.reshape(concat6_out1);
-        let linear7_out1 = self.linear7.forward(reshape16_out1);
-        let add21_out1 = add18_out1.add(linear7_out1);
+        let transpose8_out1 = attention2_out1.permute([0, 2, 1, 3]);
+        let reshape15_out1 = transpose8_out1.reshape(concat7_out1);
+        let linear7_out1 = self.linear7.forward(reshape15_out1);
+        let add20_out1 = add17_out1.add(linear7_out1);
         (
-            add21_out1,
-            concat8_out1,
-            reshape12_out1,
-            reshape13_out1,
+            add20_out1,
+            concat9_out1,
+            unsqueeze23_out1,
+            unsqueeze24_out1,
             expand5_out1,
-            concat6_out1,
-            constant374_out1,
-            unsqueeze20_out1,
+            concat7_out1,
+            unsqueeze21_out1,
             range5_out1,
-            constant375_out1,
+            constant374_out1,
         )
     }
 }
@@ -855,62 +950,70 @@ impl Submodule3 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add21_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add20_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization5_out1 = {
-            let dtype = add21_out1.clone().dtype();
+            let dtype = add20_out1.clone().dtype();
             self.layernormalization5
-                .forward(add21_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add20_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear8_out1 = self.linear8.forward(layernormalization5_out1);
         let gelu2_out1 = burn::tensor::activation::gelu(linear8_out1);
         let linear9_out1 = self.linear9.forward(gelu2_out1);
-        let add22_out1 = add21_out1.add(linear9_out1);
+        let add21_out1 = add20_out1.add(linear9_out1);
         let layernormalization6_out1 = {
-            let dtype = add22_out1.clone().dtype();
+            let dtype = add21_out1.clone().dtype();
             self.layernormalization6
-                .forward(add22_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add21_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear10_out1 = self.linear10.forward(layernormalization6_out1);
-        let reshape17_out1 = linear10_out1.reshape(concat8_out1);
-        let transpose5_out1 = reshape17_out1.permute([2, 0, 3, 1, 4]);
-        let slice18_out1 = transpose5_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze11_out1 = slice18_out1.squeeze_dims::<4>(&[0]);
-        let slice19_out1 = transpose5_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze12_out1 = slice19_out1.squeeze_dims::<4>(&[0]);
-        let slice20_out1 = transpose5_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze13_out1 = slice20_out1.squeeze_dims::<4>(&[0]);
-        let mul12_out1 = squeeze11_out1.clone().mul(reshape12_out1.clone());
-        let slice21_out1 = squeeze11_out1.clone().slice(s![.., .., .., 32..]);
-        let neg5_out1 = slice21_out1.neg();
-        let slice22_out1 = squeeze11_out1.slice(s![.., .., .., 0..32]);
-        let concat13_out1 = burn::tensor::Tensor::cat(
-            [neg5_out1, slice22_out1].into(),
-            3,
-        );
-        let mul13_out1 = concat13_out1.mul(reshape13_out1.clone());
-        let add23_out1 = mul12_out1.add(mul13_out1);
-        let mul14_out1 = squeeze12_out1.clone().mul(reshape12_out1.clone());
-        let slice23_out1 = squeeze12_out1.clone().slice(s![.., .., .., 32..]);
-        let neg6_out1 = slice23_out1.neg();
-        let slice24_out1 = squeeze12_out1.slice(s![.., .., .., 0..32]);
+        let reshape16_out1 = linear10_out1.reshape(concat9_out1);
+        let slice16_out1 = reshape16_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze11_out1 = slice16_out1.squeeze_dims::<4>(&[2]);
+        let slice17_out1 = reshape16_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze12_out1 = slice17_out1.squeeze_dims::<4>(&[2]);
+        let slice18_out1 = reshape16_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze13_out1 = slice18_out1.squeeze_dims::<4>(&[2]);
+        let mul12_out1 = squeeze11_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice19_out1 = squeeze11_out1.clone().slice(s![.., .., .., 32..]);
+        let neg5_out1 = slice19_out1.neg();
+        let slice20_out1 = squeeze11_out1.slice(s![.., .., .., 0..32]);
         let concat14_out1 = burn::tensor::Tensor::cat(
-            [neg6_out1, slice24_out1].into(),
+            [neg5_out1, slice20_out1].into(),
             3,
         );
-        let mul15_out1 = concat14_out1.mul(reshape13_out1.clone());
-        let add24_out1 = mul14_out1.add(mul15_out1);
+        let mul13_out1 = concat14_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add22_out1 = mul12_out1.add(mul13_out1);
+        let mul14_out1 = squeeze12_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice21_out1 = squeeze12_out1.clone().slice(s![.., .., .., 32..]);
+        let neg6_out1 = slice21_out1.neg();
+        let slice22_out1 = squeeze12_out1.slice(s![.., .., .., 0..32]);
+        let concat15_out1 = burn::tensor::Tensor::cat(
+            [neg6_out1, slice22_out1].into(),
+            3,
+        );
+        let mul15_out1 = concat15_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add23_out1 = mul14_out1.add(mul15_out1);
+        let transpose9_out1 = add22_out1.permute([0, 2, 1, 3]);
+        let transpose10_out1 = add23_out1.permute([0, 2, 1, 3]);
+        let transpose11_out1 = squeeze13_out1.permute([0, 2, 1, 3]);
         let (attention3_out1,) = {
-            let q = add23_out1;
-            let k = add24_out1;
-            let v = squeeze13_out1;
+            let q = transpose9_out1;
+            let k = transpose10_out1;
+            let v = transpose11_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention3_out1 = burn::tensor::module::attention(
@@ -931,59 +1034,66 @@ impl Submodule3 {
             };
             (attention3_out1,)
         };
-        let transpose6_out1 = attention3_out1.permute([0, 2, 1, 3]);
-        let reshape18_out1 = transpose6_out1.reshape(concat6_out1);
-        let linear11_out1 = self.linear11.forward(reshape18_out1);
-        let add25_out1 = add22_out1.add(linear11_out1);
+        let transpose12_out1 = attention3_out1.permute([0, 2, 1, 3]);
+        let reshape17_out1 = transpose12_out1.reshape(concat7_out1);
+        let linear11_out1 = self.linear11.forward(reshape17_out1);
+        let add24_out1 = add21_out1.add(linear11_out1);
         let layernormalization7_out1 = {
-            let dtype = add25_out1.clone().dtype();
+            let dtype = add24_out1.clone().dtype();
             self.layernormalization7
-                .forward(add25_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add24_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear12_out1 = self.linear12.forward(layernormalization7_out1);
         let gelu3_out1 = burn::tensor::activation::gelu(linear12_out1);
         let linear13_out1 = self.linear13.forward(gelu3_out1);
-        let add26_out1 = add25_out1.add(linear13_out1);
+        let add25_out1 = add24_out1.add(linear13_out1);
         let layernormalization8_out1 = {
-            let dtype = add26_out1.clone().dtype();
+            let dtype = add25_out1.clone().dtype();
             self.layernormalization8
-                .forward(add26_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add25_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear14_out1 = self.linear14.forward(layernormalization8_out1);
-        let reshape19_out1 = linear14_out1.reshape(concat8_out1);
-        let transpose7_out1 = reshape19_out1.permute([2, 0, 3, 1, 4]);
-        let slice25_out1 = transpose7_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze14_out1 = slice25_out1.squeeze_dims::<4>(&[0]);
-        let slice26_out1 = transpose7_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze15_out1 = slice26_out1.squeeze_dims::<4>(&[0]);
-        let slice27_out1 = transpose7_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze16_out1 = slice27_out1.squeeze_dims::<4>(&[0]);
-        let mul16_out1 = squeeze14_out1.clone().mul(reshape12_out1.clone());
-        let slice28_out1 = squeeze14_out1.clone().slice(s![.., .., .., 32..]);
-        let neg7_out1 = slice28_out1.neg();
-        let slice29_out1 = squeeze14_out1.slice(s![.., .., .., 0..32]);
-        let concat15_out1 = burn::tensor::Tensor::cat(
-            [neg7_out1, slice29_out1].into(),
-            3,
-        );
-        let mul17_out1 = concat15_out1.mul(reshape13_out1.clone());
-        let add27_out1 = mul16_out1.add(mul17_out1);
-        let mul18_out1 = squeeze15_out1.clone().mul(reshape12_out1);
-        let slice30_out1 = squeeze15_out1.clone().slice(s![.., .., .., 32..]);
-        let neg8_out1 = slice30_out1.neg();
-        let slice31_out1 = squeeze15_out1.slice(s![.., .., .., 0..32]);
+        let reshape18_out1 = linear14_out1.reshape(concat9_out1);
+        let slice23_out1 = reshape18_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze14_out1 = slice23_out1.squeeze_dims::<4>(&[2]);
+        let slice24_out1 = reshape18_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze15_out1 = slice24_out1.squeeze_dims::<4>(&[2]);
+        let slice25_out1 = reshape18_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze16_out1 = slice25_out1.squeeze_dims::<4>(&[2]);
+        let mul16_out1 = squeeze14_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice26_out1 = squeeze14_out1.clone().slice(s![.., .., .., 32..]);
+        let neg7_out1 = slice26_out1.neg();
+        let slice27_out1 = squeeze14_out1.slice(s![.., .., .., 0..32]);
         let concat16_out1 = burn::tensor::Tensor::cat(
-            [neg8_out1, slice31_out1].into(),
+            [neg7_out1, slice27_out1].into(),
             3,
         );
-        let mul19_out1 = concat16_out1.mul(reshape13_out1);
-        let add28_out1 = mul18_out1.add(mul19_out1);
+        let mul17_out1 = concat16_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add26_out1 = mul16_out1.add(mul17_out1);
+        let mul18_out1 = squeeze15_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice28_out1 = squeeze15_out1.clone().slice(s![.., .., .., 32..]);
+        let neg8_out1 = slice28_out1.neg();
+        let slice29_out1 = squeeze15_out1.slice(s![.., .., .., 0..32]);
+        let concat17_out1 = burn::tensor::Tensor::cat(
+            [neg8_out1, slice29_out1].into(),
+            3,
+        );
+        let mul19_out1 = concat17_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add27_out1 = mul18_out1.add(mul19_out1);
+        let transpose13_out1 = add26_out1.permute([0, 2, 1, 3]);
+        let transpose14_out1 = add27_out1.permute([0, 2, 1, 3]);
+        let transpose15_out1 = squeeze16_out1.permute([0, 2, 1, 3]);
         let (attention4_out1,) = {
-            let q = add27_out1;
-            let k = add28_out1;
-            let v = squeeze16_out1;
+            let q = transpose13_out1;
+            let k = transpose14_out1;
+            let v = transpose15_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention4_out1 = burn::tensor::module::attention(
@@ -1004,11 +1114,11 @@ impl Submodule3 {
             };
             (attention4_out1,)
         };
-        let transpose8_out1 = attention4_out1.permute([0, 2, 1, 3]);
-        let reshape20_out1 = transpose8_out1.reshape(concat6_out1);
-        let linear15_out1 = self.linear15.forward(reshape20_out1);
-        let add29_out1 = add26_out1.add(linear15_out1);
-        add29_out1
+        let transpose16_out1 = attention4_out1.permute([0, 2, 1, 3]);
+        let reshape19_out1 = transpose16_out1.reshape(concat7_out1);
+        let linear15_out1 = self.linear15.forward(reshape19_out1);
+        let add28_out1 = add25_out1.add(linear15_out1);
+        add28_out1
     }
 }
 #[derive(Module, Debug)]
@@ -1074,62 +1184,70 @@ impl Submodule4 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add29_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add28_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization9_out1 = {
-            let dtype = add29_out1.clone().dtype();
+            let dtype = add28_out1.clone().dtype();
             self.layernormalization9
-                .forward(add29_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add28_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear16_out1 = self.linear16.forward(layernormalization9_out1);
         let gelu4_out1 = burn::tensor::activation::gelu(linear16_out1);
         let linear17_out1 = self.linear17.forward(gelu4_out1);
-        let add30_out1 = add29_out1.add(linear17_out1);
+        let add29_out1 = add28_out1.add(linear17_out1);
         let layernormalization10_out1 = {
-            let dtype = add30_out1.clone().dtype();
+            let dtype = add29_out1.clone().dtype();
             self.layernormalization10
-                .forward(add30_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add29_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear18_out1 = self.linear18.forward(layernormalization10_out1);
-        let reshape21_out1 = linear18_out1.reshape(concat8_out1);
-        let transpose9_out1 = reshape21_out1.permute([2, 0, 3, 1, 4]);
-        let slice32_out1 = transpose9_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze17_out1 = slice32_out1.squeeze_dims::<4>(&[0]);
-        let slice33_out1 = transpose9_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze18_out1 = slice33_out1.squeeze_dims::<4>(&[0]);
-        let slice34_out1 = transpose9_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze19_out1 = slice34_out1.squeeze_dims::<4>(&[0]);
-        let mul20_out1 = squeeze17_out1.clone().mul(reshape12_out1.clone());
-        let slice35_out1 = squeeze17_out1.clone().slice(s![.., .., .., 32..]);
-        let neg9_out1 = slice35_out1.neg();
-        let slice36_out1 = squeeze17_out1.slice(s![.., .., .., 0..32]);
-        let concat17_out1 = burn::tensor::Tensor::cat(
-            [neg9_out1, slice36_out1].into(),
-            3,
-        );
-        let mul21_out1 = concat17_out1.mul(reshape13_out1.clone());
-        let add31_out1 = mul20_out1.add(mul21_out1);
-        let mul22_out1 = squeeze18_out1.clone().mul(reshape12_out1.clone());
-        let slice37_out1 = squeeze18_out1.clone().slice(s![.., .., .., 32..]);
-        let neg10_out1 = slice37_out1.neg();
-        let slice38_out1 = squeeze18_out1.slice(s![.., .., .., 0..32]);
+        let reshape20_out1 = linear18_out1.reshape(concat9_out1);
+        let slice30_out1 = reshape20_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze17_out1 = slice30_out1.squeeze_dims::<4>(&[2]);
+        let slice31_out1 = reshape20_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze18_out1 = slice31_out1.squeeze_dims::<4>(&[2]);
+        let slice32_out1 = reshape20_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze19_out1 = slice32_out1.squeeze_dims::<4>(&[2]);
+        let mul20_out1 = squeeze17_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice33_out1 = squeeze17_out1.clone().slice(s![.., .., .., 32..]);
+        let neg9_out1 = slice33_out1.neg();
+        let slice34_out1 = squeeze17_out1.slice(s![.., .., .., 0..32]);
         let concat18_out1 = burn::tensor::Tensor::cat(
-            [neg10_out1, slice38_out1].into(),
+            [neg9_out1, slice34_out1].into(),
             3,
         );
-        let mul23_out1 = concat18_out1.mul(reshape13_out1.clone());
-        let add32_out1 = mul22_out1.add(mul23_out1);
+        let mul21_out1 = concat18_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add30_out1 = mul20_out1.add(mul21_out1);
+        let mul22_out1 = squeeze18_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice35_out1 = squeeze18_out1.clone().slice(s![.., .., .., 32..]);
+        let neg10_out1 = slice35_out1.neg();
+        let slice36_out1 = squeeze18_out1.slice(s![.., .., .., 0..32]);
+        let concat19_out1 = burn::tensor::Tensor::cat(
+            [neg10_out1, slice36_out1].into(),
+            3,
+        );
+        let mul23_out1 = concat19_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add31_out1 = mul22_out1.add(mul23_out1);
+        let transpose17_out1 = add30_out1.permute([0, 2, 1, 3]);
+        let transpose18_out1 = add31_out1.permute([0, 2, 1, 3]);
+        let transpose19_out1 = squeeze19_out1.permute([0, 2, 1, 3]);
         let (attention5_out1,) = {
-            let q = add31_out1;
-            let k = add32_out1;
-            let v = squeeze19_out1;
+            let q = transpose17_out1;
+            let k = transpose18_out1;
+            let v = transpose19_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention5_out1 = burn::tensor::module::attention(
@@ -1150,59 +1268,66 @@ impl Submodule4 {
             };
             (attention5_out1,)
         };
-        let transpose10_out1 = attention5_out1.permute([0, 2, 1, 3]);
-        let reshape22_out1 = transpose10_out1.reshape(concat6_out1);
-        let linear19_out1 = self.linear19.forward(reshape22_out1);
-        let add33_out1 = add30_out1.add(linear19_out1);
+        let transpose20_out1 = attention5_out1.permute([0, 2, 1, 3]);
+        let reshape21_out1 = transpose20_out1.reshape(concat7_out1);
+        let linear19_out1 = self.linear19.forward(reshape21_out1);
+        let add32_out1 = add29_out1.add(linear19_out1);
         let layernormalization11_out1 = {
-            let dtype = add33_out1.clone().dtype();
+            let dtype = add32_out1.clone().dtype();
             self.layernormalization11
-                .forward(add33_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add32_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear20_out1 = self.linear20.forward(layernormalization11_out1);
         let gelu5_out1 = burn::tensor::activation::gelu(linear20_out1);
         let linear21_out1 = self.linear21.forward(gelu5_out1);
-        let add34_out1 = add33_out1.add(linear21_out1);
+        let add33_out1 = add32_out1.add(linear21_out1);
         let layernormalization12_out1 = {
-            let dtype = add34_out1.clone().dtype();
+            let dtype = add33_out1.clone().dtype();
             self.layernormalization12
-                .forward(add34_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add33_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear22_out1 = self.linear22.forward(layernormalization12_out1);
-        let reshape23_out1 = linear22_out1.reshape(concat8_out1);
-        let transpose11_out1 = reshape23_out1.permute([2, 0, 3, 1, 4]);
-        let slice39_out1 = transpose11_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze20_out1 = slice39_out1.squeeze_dims::<4>(&[0]);
-        let slice40_out1 = transpose11_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze21_out1 = slice40_out1.squeeze_dims::<4>(&[0]);
-        let slice41_out1 = transpose11_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze22_out1 = slice41_out1.squeeze_dims::<4>(&[0]);
-        let mul24_out1 = squeeze20_out1.clone().mul(reshape12_out1.clone());
-        let slice42_out1 = squeeze20_out1.clone().slice(s![.., .., .., 32..]);
-        let neg11_out1 = slice42_out1.neg();
-        let slice43_out1 = squeeze20_out1.slice(s![.., .., .., 0..32]);
-        let concat19_out1 = burn::tensor::Tensor::cat(
-            [neg11_out1, slice43_out1].into(),
-            3,
-        );
-        let mul25_out1 = concat19_out1.mul(reshape13_out1.clone());
-        let add35_out1 = mul24_out1.add(mul25_out1);
-        let mul26_out1 = squeeze21_out1.clone().mul(reshape12_out1);
-        let slice44_out1 = squeeze21_out1.clone().slice(s![.., .., .., 32..]);
-        let neg12_out1 = slice44_out1.neg();
-        let slice45_out1 = squeeze21_out1.slice(s![.., .., .., 0..32]);
+        let reshape22_out1 = linear22_out1.reshape(concat9_out1);
+        let slice37_out1 = reshape22_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze20_out1 = slice37_out1.squeeze_dims::<4>(&[2]);
+        let slice38_out1 = reshape22_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze21_out1 = slice38_out1.squeeze_dims::<4>(&[2]);
+        let slice39_out1 = reshape22_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze22_out1 = slice39_out1.squeeze_dims::<4>(&[2]);
+        let mul24_out1 = squeeze20_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice40_out1 = squeeze20_out1.clone().slice(s![.., .., .., 32..]);
+        let neg11_out1 = slice40_out1.neg();
+        let slice41_out1 = squeeze20_out1.slice(s![.., .., .., 0..32]);
         let concat20_out1 = burn::tensor::Tensor::cat(
-            [neg12_out1, slice45_out1].into(),
+            [neg11_out1, slice41_out1].into(),
             3,
         );
-        let mul27_out1 = concat20_out1.mul(reshape13_out1);
-        let add36_out1 = mul26_out1.add(mul27_out1);
+        let mul25_out1 = concat20_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add34_out1 = mul24_out1.add(mul25_out1);
+        let mul26_out1 = squeeze21_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice42_out1 = squeeze21_out1.clone().slice(s![.., .., .., 32..]);
+        let neg12_out1 = slice42_out1.neg();
+        let slice43_out1 = squeeze21_out1.slice(s![.., .., .., 0..32]);
+        let concat21_out1 = burn::tensor::Tensor::cat(
+            [neg12_out1, slice43_out1].into(),
+            3,
+        );
+        let mul27_out1 = concat21_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add35_out1 = mul26_out1.add(mul27_out1);
+        let transpose21_out1 = add34_out1.permute([0, 2, 1, 3]);
+        let transpose22_out1 = add35_out1.permute([0, 2, 1, 3]);
+        let transpose23_out1 = squeeze22_out1.permute([0, 2, 1, 3]);
         let (attention6_out1,) = {
-            let q = add35_out1;
-            let k = add36_out1;
-            let v = squeeze22_out1;
+            let q = transpose21_out1;
+            let k = transpose22_out1;
+            let v = transpose23_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention6_out1 = burn::tensor::module::attention(
@@ -1223,11 +1348,11 @@ impl Submodule4 {
             };
             (attention6_out1,)
         };
-        let transpose12_out1 = attention6_out1.permute([0, 2, 1, 3]);
-        let reshape24_out1 = transpose12_out1.reshape(concat6_out1);
-        let linear23_out1 = self.linear23.forward(reshape24_out1);
-        let add37_out1 = add34_out1.add(linear23_out1);
-        add37_out1
+        let transpose24_out1 = attention6_out1.permute([0, 2, 1, 3]);
+        let reshape23_out1 = transpose24_out1.reshape(concat7_out1);
+        let linear23_out1 = self.linear23.forward(reshape23_out1);
+        let add36_out1 = add33_out1.add(linear23_out1);
+        add36_out1
     }
 }
 #[derive(Module, Debug)]
@@ -1293,62 +1418,70 @@ impl Submodule5 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add37_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add36_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization13_out1 = {
-            let dtype = add37_out1.clone().dtype();
+            let dtype = add36_out1.clone().dtype();
             self.layernormalization13
-                .forward(add37_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add36_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear24_out1 = self.linear24.forward(layernormalization13_out1);
         let gelu6_out1 = burn::tensor::activation::gelu(linear24_out1);
         let linear25_out1 = self.linear25.forward(gelu6_out1);
-        let add38_out1 = add37_out1.add(linear25_out1);
+        let add37_out1 = add36_out1.add(linear25_out1);
         let layernormalization14_out1 = {
-            let dtype = add38_out1.clone().dtype();
+            let dtype = add37_out1.clone().dtype();
             self.layernormalization14
-                .forward(add38_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add37_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear26_out1 = self.linear26.forward(layernormalization14_out1);
-        let reshape25_out1 = linear26_out1.reshape(concat8_out1);
-        let transpose13_out1 = reshape25_out1.permute([2, 0, 3, 1, 4]);
-        let slice46_out1 = transpose13_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze23_out1 = slice46_out1.squeeze_dims::<4>(&[0]);
-        let slice47_out1 = transpose13_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze24_out1 = slice47_out1.squeeze_dims::<4>(&[0]);
-        let slice48_out1 = transpose13_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze25_out1 = slice48_out1.squeeze_dims::<4>(&[0]);
-        let mul28_out1 = squeeze23_out1.clone().mul(reshape12_out1.clone());
-        let slice49_out1 = squeeze23_out1.clone().slice(s![.., .., .., 32..]);
-        let neg13_out1 = slice49_out1.neg();
-        let slice50_out1 = squeeze23_out1.slice(s![.., .., .., 0..32]);
-        let concat21_out1 = burn::tensor::Tensor::cat(
-            [neg13_out1, slice50_out1].into(),
-            3,
-        );
-        let mul29_out1 = concat21_out1.mul(reshape13_out1.clone());
-        let add39_out1 = mul28_out1.add(mul29_out1);
-        let mul30_out1 = squeeze24_out1.clone().mul(reshape12_out1.clone());
-        let slice51_out1 = squeeze24_out1.clone().slice(s![.., .., .., 32..]);
-        let neg14_out1 = slice51_out1.neg();
-        let slice52_out1 = squeeze24_out1.slice(s![.., .., .., 0..32]);
+        let reshape24_out1 = linear26_out1.reshape(concat9_out1);
+        let slice44_out1 = reshape24_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze23_out1 = slice44_out1.squeeze_dims::<4>(&[2]);
+        let slice45_out1 = reshape24_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze24_out1 = slice45_out1.squeeze_dims::<4>(&[2]);
+        let slice46_out1 = reshape24_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze25_out1 = slice46_out1.squeeze_dims::<4>(&[2]);
+        let mul28_out1 = squeeze23_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice47_out1 = squeeze23_out1.clone().slice(s![.., .., .., 32..]);
+        let neg13_out1 = slice47_out1.neg();
+        let slice48_out1 = squeeze23_out1.slice(s![.., .., .., 0..32]);
         let concat22_out1 = burn::tensor::Tensor::cat(
-            [neg14_out1, slice52_out1].into(),
+            [neg13_out1, slice48_out1].into(),
             3,
         );
-        let mul31_out1 = concat22_out1.mul(reshape13_out1.clone());
-        let add40_out1 = mul30_out1.add(mul31_out1);
+        let mul29_out1 = concat22_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add38_out1 = mul28_out1.add(mul29_out1);
+        let mul30_out1 = squeeze24_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice49_out1 = squeeze24_out1.clone().slice(s![.., .., .., 32..]);
+        let neg14_out1 = slice49_out1.neg();
+        let slice50_out1 = squeeze24_out1.slice(s![.., .., .., 0..32]);
+        let concat23_out1 = burn::tensor::Tensor::cat(
+            [neg14_out1, slice50_out1].into(),
+            3,
+        );
+        let mul31_out1 = concat23_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add39_out1 = mul30_out1.add(mul31_out1);
+        let transpose25_out1 = add38_out1.permute([0, 2, 1, 3]);
+        let transpose26_out1 = add39_out1.permute([0, 2, 1, 3]);
+        let transpose27_out1 = squeeze25_out1.permute([0, 2, 1, 3]);
         let (attention7_out1,) = {
-            let q = add39_out1;
-            let k = add40_out1;
-            let v = squeeze25_out1;
+            let q = transpose25_out1;
+            let k = transpose26_out1;
+            let v = transpose27_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention7_out1 = burn::tensor::module::attention(
@@ -1369,59 +1502,66 @@ impl Submodule5 {
             };
             (attention7_out1,)
         };
-        let transpose14_out1 = attention7_out1.permute([0, 2, 1, 3]);
-        let reshape26_out1 = transpose14_out1.reshape(concat6_out1);
-        let linear27_out1 = self.linear27.forward(reshape26_out1);
-        let add41_out1 = add38_out1.add(linear27_out1);
+        let transpose28_out1 = attention7_out1.permute([0, 2, 1, 3]);
+        let reshape25_out1 = transpose28_out1.reshape(concat7_out1);
+        let linear27_out1 = self.linear27.forward(reshape25_out1);
+        let add40_out1 = add37_out1.add(linear27_out1);
         let layernormalization15_out1 = {
-            let dtype = add41_out1.clone().dtype();
+            let dtype = add40_out1.clone().dtype();
             self.layernormalization15
-                .forward(add41_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add40_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear28_out1 = self.linear28.forward(layernormalization15_out1);
         let gelu7_out1 = burn::tensor::activation::gelu(linear28_out1);
         let linear29_out1 = self.linear29.forward(gelu7_out1);
-        let add42_out1 = add41_out1.add(linear29_out1);
+        let add41_out1 = add40_out1.add(linear29_out1);
         let layernormalization16_out1 = {
-            let dtype = add42_out1.clone().dtype();
+            let dtype = add41_out1.clone().dtype();
             self.layernormalization16
-                .forward(add42_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add41_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear30_out1 = self.linear30.forward(layernormalization16_out1);
-        let reshape27_out1 = linear30_out1.reshape(concat8_out1);
-        let transpose15_out1 = reshape27_out1.permute([2, 0, 3, 1, 4]);
-        let slice53_out1 = transpose15_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze26_out1 = slice53_out1.squeeze_dims::<4>(&[0]);
-        let slice54_out1 = transpose15_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze27_out1 = slice54_out1.squeeze_dims::<4>(&[0]);
-        let slice55_out1 = transpose15_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze28_out1 = slice55_out1.squeeze_dims::<4>(&[0]);
-        let mul32_out1 = squeeze26_out1.clone().mul(reshape12_out1.clone());
-        let slice56_out1 = squeeze26_out1.clone().slice(s![.., .., .., 32..]);
-        let neg15_out1 = slice56_out1.neg();
-        let slice57_out1 = squeeze26_out1.slice(s![.., .., .., 0..32]);
-        let concat23_out1 = burn::tensor::Tensor::cat(
-            [neg15_out1, slice57_out1].into(),
-            3,
-        );
-        let mul33_out1 = concat23_out1.mul(reshape13_out1.clone());
-        let add43_out1 = mul32_out1.add(mul33_out1);
-        let mul34_out1 = squeeze27_out1.clone().mul(reshape12_out1);
-        let slice58_out1 = squeeze27_out1.clone().slice(s![.., .., .., 32..]);
-        let neg16_out1 = slice58_out1.neg();
-        let slice59_out1 = squeeze27_out1.slice(s![.., .., .., 0..32]);
+        let reshape26_out1 = linear30_out1.reshape(concat9_out1);
+        let slice51_out1 = reshape26_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze26_out1 = slice51_out1.squeeze_dims::<4>(&[2]);
+        let slice52_out1 = reshape26_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze27_out1 = slice52_out1.squeeze_dims::<4>(&[2]);
+        let slice53_out1 = reshape26_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze28_out1 = slice53_out1.squeeze_dims::<4>(&[2]);
+        let mul32_out1 = squeeze26_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice54_out1 = squeeze26_out1.clone().slice(s![.., .., .., 32..]);
+        let neg15_out1 = slice54_out1.neg();
+        let slice55_out1 = squeeze26_out1.slice(s![.., .., .., 0..32]);
         let concat24_out1 = burn::tensor::Tensor::cat(
-            [neg16_out1, slice59_out1].into(),
+            [neg15_out1, slice55_out1].into(),
             3,
         );
-        let mul35_out1 = concat24_out1.mul(reshape13_out1);
-        let add44_out1 = mul34_out1.add(mul35_out1);
+        let mul33_out1 = concat24_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add42_out1 = mul32_out1.add(mul33_out1);
+        let mul34_out1 = squeeze27_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice56_out1 = squeeze27_out1.clone().slice(s![.., .., .., 32..]);
+        let neg16_out1 = slice56_out1.neg();
+        let slice57_out1 = squeeze27_out1.slice(s![.., .., .., 0..32]);
+        let concat25_out1 = burn::tensor::Tensor::cat(
+            [neg16_out1, slice57_out1].into(),
+            3,
+        );
+        let mul35_out1 = concat25_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add43_out1 = mul34_out1.add(mul35_out1);
+        let transpose29_out1 = add42_out1.permute([0, 2, 1, 3]);
+        let transpose30_out1 = add43_out1.permute([0, 2, 1, 3]);
+        let transpose31_out1 = squeeze28_out1.permute([0, 2, 1, 3]);
         let (attention8_out1,) = {
-            let q = add43_out1;
-            let k = add44_out1;
-            let v = squeeze28_out1;
+            let q = transpose29_out1;
+            let k = transpose30_out1;
+            let v = transpose31_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention8_out1 = burn::tensor::module::attention(
@@ -1442,11 +1582,11 @@ impl Submodule5 {
             };
             (attention8_out1,)
         };
-        let transpose16_out1 = attention8_out1.permute([0, 2, 1, 3]);
-        let reshape28_out1 = transpose16_out1.reshape(concat6_out1);
-        let linear31_out1 = self.linear31.forward(reshape28_out1);
-        let add45_out1 = add42_out1.add(linear31_out1);
-        add45_out1
+        let transpose32_out1 = attention8_out1.permute([0, 2, 1, 3]);
+        let reshape27_out1 = transpose32_out1.reshape(concat7_out1);
+        let linear31_out1 = self.linear31.forward(reshape27_out1);
+        let add44_out1 = add41_out1.add(linear31_out1);
+        add44_out1
     }
 }
 #[derive(Module, Debug)]
@@ -1512,62 +1652,70 @@ impl Submodule6 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add45_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add44_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization17_out1 = {
-            let dtype = add45_out1.clone().dtype();
+            let dtype = add44_out1.clone().dtype();
             self.layernormalization17
-                .forward(add45_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add44_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear32_out1 = self.linear32.forward(layernormalization17_out1);
         let gelu8_out1 = burn::tensor::activation::gelu(linear32_out1);
         let linear33_out1 = self.linear33.forward(gelu8_out1);
-        let add46_out1 = add45_out1.add(linear33_out1);
+        let add45_out1 = add44_out1.add(linear33_out1);
         let layernormalization18_out1 = {
-            let dtype = add46_out1.clone().dtype();
+            let dtype = add45_out1.clone().dtype();
             self.layernormalization18
-                .forward(add46_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add45_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear34_out1 = self.linear34.forward(layernormalization18_out1);
-        let reshape29_out1 = linear34_out1.reshape(concat8_out1);
-        let transpose17_out1 = reshape29_out1.permute([2, 0, 3, 1, 4]);
-        let slice60_out1 = transpose17_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze29_out1 = slice60_out1.squeeze_dims::<4>(&[0]);
-        let slice61_out1 = transpose17_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze30_out1 = slice61_out1.squeeze_dims::<4>(&[0]);
-        let slice62_out1 = transpose17_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze31_out1 = slice62_out1.squeeze_dims::<4>(&[0]);
-        let mul36_out1 = squeeze29_out1.clone().mul(reshape12_out1.clone());
-        let slice63_out1 = squeeze29_out1.clone().slice(s![.., .., .., 32..]);
-        let neg17_out1 = slice63_out1.neg();
-        let slice64_out1 = squeeze29_out1.slice(s![.., .., .., 0..32]);
-        let concat25_out1 = burn::tensor::Tensor::cat(
-            [neg17_out1, slice64_out1].into(),
-            3,
-        );
-        let mul37_out1 = concat25_out1.mul(reshape13_out1.clone());
-        let add47_out1 = mul36_out1.add(mul37_out1);
-        let mul38_out1 = squeeze30_out1.clone().mul(reshape12_out1.clone());
-        let slice65_out1 = squeeze30_out1.clone().slice(s![.., .., .., 32..]);
-        let neg18_out1 = slice65_out1.neg();
-        let slice66_out1 = squeeze30_out1.slice(s![.., .., .., 0..32]);
+        let reshape28_out1 = linear34_out1.reshape(concat9_out1);
+        let slice58_out1 = reshape28_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze29_out1 = slice58_out1.squeeze_dims::<4>(&[2]);
+        let slice59_out1 = reshape28_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze30_out1 = slice59_out1.squeeze_dims::<4>(&[2]);
+        let slice60_out1 = reshape28_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze31_out1 = slice60_out1.squeeze_dims::<4>(&[2]);
+        let mul36_out1 = squeeze29_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice61_out1 = squeeze29_out1.clone().slice(s![.., .., .., 32..]);
+        let neg17_out1 = slice61_out1.neg();
+        let slice62_out1 = squeeze29_out1.slice(s![.., .., .., 0..32]);
         let concat26_out1 = burn::tensor::Tensor::cat(
-            [neg18_out1, slice66_out1].into(),
+            [neg17_out1, slice62_out1].into(),
             3,
         );
-        let mul39_out1 = concat26_out1.mul(reshape13_out1.clone());
-        let add48_out1 = mul38_out1.add(mul39_out1);
+        let mul37_out1 = concat26_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add46_out1 = mul36_out1.add(mul37_out1);
+        let mul38_out1 = squeeze30_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice63_out1 = squeeze30_out1.clone().slice(s![.., .., .., 32..]);
+        let neg18_out1 = slice63_out1.neg();
+        let slice64_out1 = squeeze30_out1.slice(s![.., .., .., 0..32]);
+        let concat27_out1 = burn::tensor::Tensor::cat(
+            [neg18_out1, slice64_out1].into(),
+            3,
+        );
+        let mul39_out1 = concat27_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add47_out1 = mul38_out1.add(mul39_out1);
+        let transpose33_out1 = add46_out1.permute([0, 2, 1, 3]);
+        let transpose34_out1 = add47_out1.permute([0, 2, 1, 3]);
+        let transpose35_out1 = squeeze31_out1.permute([0, 2, 1, 3]);
         let (attention9_out1,) = {
-            let q = add47_out1;
-            let k = add48_out1;
-            let v = squeeze31_out1;
+            let q = transpose33_out1;
+            let k = transpose34_out1;
+            let v = transpose35_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention9_out1 = burn::tensor::module::attention(
@@ -1588,59 +1736,66 @@ impl Submodule6 {
             };
             (attention9_out1,)
         };
-        let transpose18_out1 = attention9_out1.permute([0, 2, 1, 3]);
-        let reshape30_out1 = transpose18_out1.reshape(concat6_out1);
-        let linear35_out1 = self.linear35.forward(reshape30_out1);
-        let add49_out1 = add46_out1.add(linear35_out1);
+        let transpose36_out1 = attention9_out1.permute([0, 2, 1, 3]);
+        let reshape29_out1 = transpose36_out1.reshape(concat7_out1);
+        let linear35_out1 = self.linear35.forward(reshape29_out1);
+        let add48_out1 = add45_out1.add(linear35_out1);
         let layernormalization19_out1 = {
-            let dtype = add49_out1.clone().dtype();
+            let dtype = add48_out1.clone().dtype();
             self.layernormalization19
-                .forward(add49_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add48_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear36_out1 = self.linear36.forward(layernormalization19_out1);
         let gelu9_out1 = burn::tensor::activation::gelu(linear36_out1);
         let linear37_out1 = self.linear37.forward(gelu9_out1);
-        let add50_out1 = add49_out1.add(linear37_out1);
+        let add49_out1 = add48_out1.add(linear37_out1);
         let layernormalization20_out1 = {
-            let dtype = add50_out1.clone().dtype();
+            let dtype = add49_out1.clone().dtype();
             self.layernormalization20
-                .forward(add50_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add49_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear38_out1 = self.linear38.forward(layernormalization20_out1);
-        let reshape31_out1 = linear38_out1.reshape(concat8_out1);
-        let transpose19_out1 = reshape31_out1.permute([2, 0, 3, 1, 4]);
-        let slice67_out1 = transpose19_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze32_out1 = slice67_out1.squeeze_dims::<4>(&[0]);
-        let slice68_out1 = transpose19_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze33_out1 = slice68_out1.squeeze_dims::<4>(&[0]);
-        let slice69_out1 = transpose19_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze34_out1 = slice69_out1.squeeze_dims::<4>(&[0]);
-        let mul40_out1 = squeeze32_out1.clone().mul(reshape12_out1.clone());
-        let slice70_out1 = squeeze32_out1.clone().slice(s![.., .., .., 32..]);
-        let neg19_out1 = slice70_out1.neg();
-        let slice71_out1 = squeeze32_out1.slice(s![.., .., .., 0..32]);
-        let concat27_out1 = burn::tensor::Tensor::cat(
-            [neg19_out1, slice71_out1].into(),
-            3,
-        );
-        let mul41_out1 = concat27_out1.mul(reshape13_out1.clone());
-        let add51_out1 = mul40_out1.add(mul41_out1);
-        let mul42_out1 = squeeze33_out1.clone().mul(reshape12_out1);
-        let slice72_out1 = squeeze33_out1.clone().slice(s![.., .., .., 32..]);
-        let neg20_out1 = slice72_out1.neg();
-        let slice73_out1 = squeeze33_out1.slice(s![.., .., .., 0..32]);
+        let reshape30_out1 = linear38_out1.reshape(concat9_out1);
+        let slice65_out1 = reshape30_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze32_out1 = slice65_out1.squeeze_dims::<4>(&[2]);
+        let slice66_out1 = reshape30_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze33_out1 = slice66_out1.squeeze_dims::<4>(&[2]);
+        let slice67_out1 = reshape30_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze34_out1 = slice67_out1.squeeze_dims::<4>(&[2]);
+        let mul40_out1 = squeeze32_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice68_out1 = squeeze32_out1.clone().slice(s![.., .., .., 32..]);
+        let neg19_out1 = slice68_out1.neg();
+        let slice69_out1 = squeeze32_out1.slice(s![.., .., .., 0..32]);
         let concat28_out1 = burn::tensor::Tensor::cat(
-            [neg20_out1, slice73_out1].into(),
+            [neg19_out1, slice69_out1].into(),
             3,
         );
-        let mul43_out1 = concat28_out1.mul(reshape13_out1);
-        let add52_out1 = mul42_out1.add(mul43_out1);
+        let mul41_out1 = concat28_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add50_out1 = mul40_out1.add(mul41_out1);
+        let mul42_out1 = squeeze33_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice70_out1 = squeeze33_out1.clone().slice(s![.., .., .., 32..]);
+        let neg20_out1 = slice70_out1.neg();
+        let slice71_out1 = squeeze33_out1.slice(s![.., .., .., 0..32]);
+        let concat29_out1 = burn::tensor::Tensor::cat(
+            [neg20_out1, slice71_out1].into(),
+            3,
+        );
+        let mul43_out1 = concat29_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add51_out1 = mul42_out1.add(mul43_out1);
+        let transpose37_out1 = add50_out1.permute([0, 2, 1, 3]);
+        let transpose38_out1 = add51_out1.permute([0, 2, 1, 3]);
+        let transpose39_out1 = squeeze34_out1.permute([0, 2, 1, 3]);
         let (attention10_out1,) = {
-            let q = add51_out1;
-            let k = add52_out1;
-            let v = squeeze34_out1;
+            let q = transpose37_out1;
+            let k = transpose38_out1;
+            let v = transpose39_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention10_out1 = burn::tensor::module::attention(
@@ -1661,11 +1816,11 @@ impl Submodule6 {
             };
             (attention10_out1,)
         };
-        let transpose20_out1 = attention10_out1.permute([0, 2, 1, 3]);
-        let reshape32_out1 = transpose20_out1.reshape(concat6_out1);
-        let linear39_out1 = self.linear39.forward(reshape32_out1);
-        let add53_out1 = add50_out1.add(linear39_out1);
-        add53_out1
+        let transpose40_out1 = attention10_out1.permute([0, 2, 1, 3]);
+        let reshape31_out1 = transpose40_out1.reshape(concat7_out1);
+        let linear39_out1 = self.linear39.forward(reshape31_out1);
+        let add52_out1 = add49_out1.add(linear39_out1);
+        add52_out1
     }
 }
 #[derive(Module, Debug)]
@@ -1731,62 +1886,70 @@ impl Submodule7 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add53_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add52_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization21_out1 = {
-            let dtype = add53_out1.clone().dtype();
+            let dtype = add52_out1.clone().dtype();
             self.layernormalization21
-                .forward(add53_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add52_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear40_out1 = self.linear40.forward(layernormalization21_out1);
         let gelu10_out1 = burn::tensor::activation::gelu(linear40_out1);
         let linear41_out1 = self.linear41.forward(gelu10_out1);
-        let add54_out1 = add53_out1.add(linear41_out1);
+        let add53_out1 = add52_out1.add(linear41_out1);
         let layernormalization22_out1 = {
-            let dtype = add54_out1.clone().dtype();
+            let dtype = add53_out1.clone().dtype();
             self.layernormalization22
-                .forward(add54_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add53_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear42_out1 = self.linear42.forward(layernormalization22_out1);
-        let reshape33_out1 = linear42_out1.reshape(concat8_out1);
-        let transpose21_out1 = reshape33_out1.permute([2, 0, 3, 1, 4]);
-        let slice74_out1 = transpose21_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze35_out1 = slice74_out1.squeeze_dims::<4>(&[0]);
-        let slice75_out1 = transpose21_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze36_out1 = slice75_out1.squeeze_dims::<4>(&[0]);
-        let slice76_out1 = transpose21_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze37_out1 = slice76_out1.squeeze_dims::<4>(&[0]);
-        let mul44_out1 = squeeze35_out1.clone().mul(reshape12_out1.clone());
-        let slice77_out1 = squeeze35_out1.clone().slice(s![.., .., .., 32..]);
-        let neg21_out1 = slice77_out1.neg();
-        let slice78_out1 = squeeze35_out1.slice(s![.., .., .., 0..32]);
-        let concat29_out1 = burn::tensor::Tensor::cat(
-            [neg21_out1, slice78_out1].into(),
-            3,
-        );
-        let mul45_out1 = concat29_out1.mul(reshape13_out1.clone());
-        let add55_out1 = mul44_out1.add(mul45_out1);
-        let mul46_out1 = squeeze36_out1.clone().mul(reshape12_out1.clone());
-        let slice79_out1 = squeeze36_out1.clone().slice(s![.., .., .., 32..]);
-        let neg22_out1 = slice79_out1.neg();
-        let slice80_out1 = squeeze36_out1.slice(s![.., .., .., 0..32]);
+        let reshape32_out1 = linear42_out1.reshape(concat9_out1);
+        let slice72_out1 = reshape32_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze35_out1 = slice72_out1.squeeze_dims::<4>(&[2]);
+        let slice73_out1 = reshape32_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze36_out1 = slice73_out1.squeeze_dims::<4>(&[2]);
+        let slice74_out1 = reshape32_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze37_out1 = slice74_out1.squeeze_dims::<4>(&[2]);
+        let mul44_out1 = squeeze35_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice75_out1 = squeeze35_out1.clone().slice(s![.., .., .., 32..]);
+        let neg21_out1 = slice75_out1.neg();
+        let slice76_out1 = squeeze35_out1.slice(s![.., .., .., 0..32]);
         let concat30_out1 = burn::tensor::Tensor::cat(
-            [neg22_out1, slice80_out1].into(),
+            [neg21_out1, slice76_out1].into(),
             3,
         );
-        let mul47_out1 = concat30_out1.mul(reshape13_out1.clone());
-        let add56_out1 = mul46_out1.add(mul47_out1);
+        let mul45_out1 = concat30_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add54_out1 = mul44_out1.add(mul45_out1);
+        let mul46_out1 = squeeze36_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice77_out1 = squeeze36_out1.clone().slice(s![.., .., .., 32..]);
+        let neg22_out1 = slice77_out1.neg();
+        let slice78_out1 = squeeze36_out1.slice(s![.., .., .., 0..32]);
+        let concat31_out1 = burn::tensor::Tensor::cat(
+            [neg22_out1, slice78_out1].into(),
+            3,
+        );
+        let mul47_out1 = concat31_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add55_out1 = mul46_out1.add(mul47_out1);
+        let transpose41_out1 = add54_out1.permute([0, 2, 1, 3]);
+        let transpose42_out1 = add55_out1.permute([0, 2, 1, 3]);
+        let transpose43_out1 = squeeze37_out1.permute([0, 2, 1, 3]);
         let (attention11_out1,) = {
-            let q = add55_out1;
-            let k = add56_out1;
-            let v = squeeze37_out1;
+            let q = transpose41_out1;
+            let k = transpose42_out1;
+            let v = transpose43_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention11_out1 = burn::tensor::module::attention(
@@ -1807,59 +1970,66 @@ impl Submodule7 {
             };
             (attention11_out1,)
         };
-        let transpose22_out1 = attention11_out1.permute([0, 2, 1, 3]);
-        let reshape34_out1 = transpose22_out1.reshape(concat6_out1);
-        let linear43_out1 = self.linear43.forward(reshape34_out1);
-        let add57_out1 = add54_out1.add(linear43_out1);
+        let transpose44_out1 = attention11_out1.permute([0, 2, 1, 3]);
+        let reshape33_out1 = transpose44_out1.reshape(concat7_out1);
+        let linear43_out1 = self.linear43.forward(reshape33_out1);
+        let add56_out1 = add53_out1.add(linear43_out1);
         let layernormalization23_out1 = {
-            let dtype = add57_out1.clone().dtype();
+            let dtype = add56_out1.clone().dtype();
             self.layernormalization23
-                .forward(add57_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add56_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear44_out1 = self.linear44.forward(layernormalization23_out1);
         let gelu11_out1 = burn::tensor::activation::gelu(linear44_out1);
         let linear45_out1 = self.linear45.forward(gelu11_out1);
-        let add58_out1 = add57_out1.add(linear45_out1);
+        let add57_out1 = add56_out1.add(linear45_out1);
         let layernormalization24_out1 = {
-            let dtype = add58_out1.clone().dtype();
+            let dtype = add57_out1.clone().dtype();
             self.layernormalization24
-                .forward(add58_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add57_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear46_out1 = self.linear46.forward(layernormalization24_out1);
-        let reshape35_out1 = linear46_out1.reshape(concat8_out1);
-        let transpose23_out1 = reshape35_out1.permute([2, 0, 3, 1, 4]);
-        let slice81_out1 = transpose23_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze38_out1 = slice81_out1.squeeze_dims::<4>(&[0]);
-        let slice82_out1 = transpose23_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze39_out1 = slice82_out1.squeeze_dims::<4>(&[0]);
-        let slice83_out1 = transpose23_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze40_out1 = slice83_out1.squeeze_dims::<4>(&[0]);
-        let mul48_out1 = squeeze38_out1.clone().mul(reshape12_out1.clone());
-        let slice84_out1 = squeeze38_out1.clone().slice(s![.., .., .., 32..]);
-        let neg23_out1 = slice84_out1.neg();
-        let slice85_out1 = squeeze38_out1.slice(s![.., .., .., 0..32]);
-        let concat31_out1 = burn::tensor::Tensor::cat(
-            [neg23_out1, slice85_out1].into(),
-            3,
-        );
-        let mul49_out1 = concat31_out1.mul(reshape13_out1.clone());
-        let add59_out1 = mul48_out1.add(mul49_out1);
-        let mul50_out1 = squeeze39_out1.clone().mul(reshape12_out1);
-        let slice86_out1 = squeeze39_out1.clone().slice(s![.., .., .., 32..]);
-        let neg24_out1 = slice86_out1.neg();
-        let slice87_out1 = squeeze39_out1.slice(s![.., .., .., 0..32]);
+        let reshape34_out1 = linear46_out1.reshape(concat9_out1);
+        let slice79_out1 = reshape34_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze38_out1 = slice79_out1.squeeze_dims::<4>(&[2]);
+        let slice80_out1 = reshape34_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze39_out1 = slice80_out1.squeeze_dims::<4>(&[2]);
+        let slice81_out1 = reshape34_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze40_out1 = slice81_out1.squeeze_dims::<4>(&[2]);
+        let mul48_out1 = squeeze38_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice82_out1 = squeeze38_out1.clone().slice(s![.., .., .., 32..]);
+        let neg23_out1 = slice82_out1.neg();
+        let slice83_out1 = squeeze38_out1.slice(s![.., .., .., 0..32]);
         let concat32_out1 = burn::tensor::Tensor::cat(
-            [neg24_out1, slice87_out1].into(),
+            [neg23_out1, slice83_out1].into(),
             3,
         );
-        let mul51_out1 = concat32_out1.mul(reshape13_out1);
-        let add60_out1 = mul50_out1.add(mul51_out1);
+        let mul49_out1 = concat32_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add58_out1 = mul48_out1.add(mul49_out1);
+        let mul50_out1 = squeeze39_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice84_out1 = squeeze39_out1.clone().slice(s![.., .., .., 32..]);
+        let neg24_out1 = slice84_out1.neg();
+        let slice85_out1 = squeeze39_out1.slice(s![.., .., .., 0..32]);
+        let concat33_out1 = burn::tensor::Tensor::cat(
+            [neg24_out1, slice85_out1].into(),
+            3,
+        );
+        let mul51_out1 = concat33_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add59_out1 = mul50_out1.add(mul51_out1);
+        let transpose45_out1 = add58_out1.permute([0, 2, 1, 3]);
+        let transpose46_out1 = add59_out1.permute([0, 2, 1, 3]);
+        let transpose47_out1 = squeeze40_out1.permute([0, 2, 1, 3]);
         let (attention12_out1,) = {
-            let q = add59_out1;
-            let k = add60_out1;
-            let v = squeeze40_out1;
+            let q = transpose45_out1;
+            let k = transpose46_out1;
+            let v = transpose47_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention12_out1 = burn::tensor::module::attention(
@@ -1880,11 +2050,11 @@ impl Submodule7 {
             };
             (attention12_out1,)
         };
-        let transpose24_out1 = attention12_out1.permute([0, 2, 1, 3]);
-        let reshape36_out1 = transpose24_out1.reshape(concat6_out1);
-        let linear47_out1 = self.linear47.forward(reshape36_out1);
-        let add61_out1 = add58_out1.add(linear47_out1);
-        add61_out1
+        let transpose48_out1 = attention12_out1.permute([0, 2, 1, 3]);
+        let reshape35_out1 = transpose48_out1.reshape(concat7_out1);
+        let linear47_out1 = self.linear47.forward(reshape35_out1);
+        let add60_out1 = add57_out1.add(linear47_out1);
+        add60_out1
     }
 }
 #[derive(Module, Debug)]
@@ -1950,62 +2120,70 @@ impl Submodule8 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add61_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add60_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization25_out1 = {
-            let dtype = add61_out1.clone().dtype();
+            let dtype = add60_out1.clone().dtype();
             self.layernormalization25
-                .forward(add61_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add60_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear48_out1 = self.linear48.forward(layernormalization25_out1);
         let gelu12_out1 = burn::tensor::activation::gelu(linear48_out1);
         let linear49_out1 = self.linear49.forward(gelu12_out1);
-        let add62_out1 = add61_out1.add(linear49_out1);
+        let add61_out1 = add60_out1.add(linear49_out1);
         let layernormalization26_out1 = {
-            let dtype = add62_out1.clone().dtype();
+            let dtype = add61_out1.clone().dtype();
             self.layernormalization26
-                .forward(add62_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add61_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear50_out1 = self.linear50.forward(layernormalization26_out1);
-        let reshape37_out1 = linear50_out1.reshape(concat8_out1);
-        let transpose25_out1 = reshape37_out1.permute([2, 0, 3, 1, 4]);
-        let slice88_out1 = transpose25_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze41_out1 = slice88_out1.squeeze_dims::<4>(&[0]);
-        let slice89_out1 = transpose25_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze42_out1 = slice89_out1.squeeze_dims::<4>(&[0]);
-        let slice90_out1 = transpose25_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze43_out1 = slice90_out1.squeeze_dims::<4>(&[0]);
-        let mul52_out1 = squeeze41_out1.clone().mul(reshape12_out1.clone());
-        let slice91_out1 = squeeze41_out1.clone().slice(s![.., .., .., 32..]);
-        let neg25_out1 = slice91_out1.neg();
-        let slice92_out1 = squeeze41_out1.slice(s![.., .., .., 0..32]);
-        let concat33_out1 = burn::tensor::Tensor::cat(
-            [neg25_out1, slice92_out1].into(),
-            3,
-        );
-        let mul53_out1 = concat33_out1.mul(reshape13_out1.clone());
-        let add63_out1 = mul52_out1.add(mul53_out1);
-        let mul54_out1 = squeeze42_out1.clone().mul(reshape12_out1.clone());
-        let slice93_out1 = squeeze42_out1.clone().slice(s![.., .., .., 32..]);
-        let neg26_out1 = slice93_out1.neg();
-        let slice94_out1 = squeeze42_out1.slice(s![.., .., .., 0..32]);
+        let reshape36_out1 = linear50_out1.reshape(concat9_out1);
+        let slice86_out1 = reshape36_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze41_out1 = slice86_out1.squeeze_dims::<4>(&[2]);
+        let slice87_out1 = reshape36_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze42_out1 = slice87_out1.squeeze_dims::<4>(&[2]);
+        let slice88_out1 = reshape36_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze43_out1 = slice88_out1.squeeze_dims::<4>(&[2]);
+        let mul52_out1 = squeeze41_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice89_out1 = squeeze41_out1.clone().slice(s![.., .., .., 32..]);
+        let neg25_out1 = slice89_out1.neg();
+        let slice90_out1 = squeeze41_out1.slice(s![.., .., .., 0..32]);
         let concat34_out1 = burn::tensor::Tensor::cat(
-            [neg26_out1, slice94_out1].into(),
+            [neg25_out1, slice90_out1].into(),
             3,
         );
-        let mul55_out1 = concat34_out1.mul(reshape13_out1.clone());
-        let add64_out1 = mul54_out1.add(mul55_out1);
+        let mul53_out1 = concat34_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add62_out1 = mul52_out1.add(mul53_out1);
+        let mul54_out1 = squeeze42_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice91_out1 = squeeze42_out1.clone().slice(s![.., .., .., 32..]);
+        let neg26_out1 = slice91_out1.neg();
+        let slice92_out1 = squeeze42_out1.slice(s![.., .., .., 0..32]);
+        let concat35_out1 = burn::tensor::Tensor::cat(
+            [neg26_out1, slice92_out1].into(),
+            3,
+        );
+        let mul55_out1 = concat35_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add63_out1 = mul54_out1.add(mul55_out1);
+        let transpose49_out1 = add62_out1.permute([0, 2, 1, 3]);
+        let transpose50_out1 = add63_out1.permute([0, 2, 1, 3]);
+        let transpose51_out1 = squeeze43_out1.permute([0, 2, 1, 3]);
         let (attention13_out1,) = {
-            let q = add63_out1;
-            let k = add64_out1;
-            let v = squeeze43_out1;
+            let q = transpose49_out1;
+            let k = transpose50_out1;
+            let v = transpose51_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention13_out1 = burn::tensor::module::attention(
@@ -2026,59 +2204,66 @@ impl Submodule8 {
             };
             (attention13_out1,)
         };
-        let transpose26_out1 = attention13_out1.permute([0, 2, 1, 3]);
-        let reshape38_out1 = transpose26_out1.reshape(concat6_out1);
-        let linear51_out1 = self.linear51.forward(reshape38_out1);
-        let add65_out1 = add62_out1.add(linear51_out1);
+        let transpose52_out1 = attention13_out1.permute([0, 2, 1, 3]);
+        let reshape37_out1 = transpose52_out1.reshape(concat7_out1);
+        let linear51_out1 = self.linear51.forward(reshape37_out1);
+        let add64_out1 = add61_out1.add(linear51_out1);
         let layernormalization27_out1 = {
-            let dtype = add65_out1.clone().dtype();
+            let dtype = add64_out1.clone().dtype();
             self.layernormalization27
-                .forward(add65_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add64_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear52_out1 = self.linear52.forward(layernormalization27_out1);
         let gelu13_out1 = burn::tensor::activation::gelu(linear52_out1);
         let linear53_out1 = self.linear53.forward(gelu13_out1);
-        let add66_out1 = add65_out1.add(linear53_out1);
+        let add65_out1 = add64_out1.add(linear53_out1);
         let layernormalization28_out1 = {
-            let dtype = add66_out1.clone().dtype();
+            let dtype = add65_out1.clone().dtype();
             self.layernormalization28
-                .forward(add66_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add65_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear54_out1 = self.linear54.forward(layernormalization28_out1);
-        let reshape39_out1 = linear54_out1.reshape(concat8_out1);
-        let transpose27_out1 = reshape39_out1.permute([2, 0, 3, 1, 4]);
-        let slice95_out1 = transpose27_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze44_out1 = slice95_out1.squeeze_dims::<4>(&[0]);
-        let slice96_out1 = transpose27_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze45_out1 = slice96_out1.squeeze_dims::<4>(&[0]);
-        let slice97_out1 = transpose27_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze46_out1 = slice97_out1.squeeze_dims::<4>(&[0]);
-        let mul56_out1 = squeeze44_out1.clone().mul(reshape12_out1.clone());
-        let slice98_out1 = squeeze44_out1.clone().slice(s![.., .., .., 32..]);
-        let neg27_out1 = slice98_out1.neg();
-        let slice99_out1 = squeeze44_out1.slice(s![.., .., .., 0..32]);
-        let concat35_out1 = burn::tensor::Tensor::cat(
-            [neg27_out1, slice99_out1].into(),
-            3,
-        );
-        let mul57_out1 = concat35_out1.mul(reshape13_out1.clone());
-        let add67_out1 = mul56_out1.add(mul57_out1);
-        let mul58_out1 = squeeze45_out1.clone().mul(reshape12_out1);
-        let slice100_out1 = squeeze45_out1.clone().slice(s![.., .., .., 32..]);
-        let neg28_out1 = slice100_out1.neg();
-        let slice101_out1 = squeeze45_out1.slice(s![.., .., .., 0..32]);
+        let reshape38_out1 = linear54_out1.reshape(concat9_out1);
+        let slice93_out1 = reshape38_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze44_out1 = slice93_out1.squeeze_dims::<4>(&[2]);
+        let slice94_out1 = reshape38_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze45_out1 = slice94_out1.squeeze_dims::<4>(&[2]);
+        let slice95_out1 = reshape38_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze46_out1 = slice95_out1.squeeze_dims::<4>(&[2]);
+        let mul56_out1 = squeeze44_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice96_out1 = squeeze44_out1.clone().slice(s![.., .., .., 32..]);
+        let neg27_out1 = slice96_out1.neg();
+        let slice97_out1 = squeeze44_out1.slice(s![.., .., .., 0..32]);
         let concat36_out1 = burn::tensor::Tensor::cat(
-            [neg28_out1, slice101_out1].into(),
+            [neg27_out1, slice97_out1].into(),
             3,
         );
-        let mul59_out1 = concat36_out1.mul(reshape13_out1);
-        let add68_out1 = mul58_out1.add(mul59_out1);
+        let mul57_out1 = concat36_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add66_out1 = mul56_out1.add(mul57_out1);
+        let mul58_out1 = squeeze45_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice98_out1 = squeeze45_out1.clone().slice(s![.., .., .., 32..]);
+        let neg28_out1 = slice98_out1.neg();
+        let slice99_out1 = squeeze45_out1.slice(s![.., .., .., 0..32]);
+        let concat37_out1 = burn::tensor::Tensor::cat(
+            [neg28_out1, slice99_out1].into(),
+            3,
+        );
+        let mul59_out1 = concat37_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add67_out1 = mul58_out1.add(mul59_out1);
+        let transpose53_out1 = add66_out1.permute([0, 2, 1, 3]);
+        let transpose54_out1 = add67_out1.permute([0, 2, 1, 3]);
+        let transpose55_out1 = squeeze46_out1.permute([0, 2, 1, 3]);
         let (attention14_out1,) = {
-            let q = add67_out1;
-            let k = add68_out1;
-            let v = squeeze46_out1;
+            let q = transpose53_out1;
+            let k = transpose54_out1;
+            let v = transpose55_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention14_out1 = burn::tensor::module::attention(
@@ -2099,11 +2284,11 @@ impl Submodule8 {
             };
             (attention14_out1,)
         };
-        let transpose28_out1 = attention14_out1.permute([0, 2, 1, 3]);
-        let reshape40_out1 = transpose28_out1.reshape(concat6_out1);
-        let linear55_out1 = self.linear55.forward(reshape40_out1);
-        let add69_out1 = add66_out1.add(linear55_out1);
-        add69_out1
+        let transpose56_out1 = attention14_out1.permute([0, 2, 1, 3]);
+        let reshape39_out1 = transpose56_out1.reshape(concat7_out1);
+        let linear55_out1 = self.linear55.forward(reshape39_out1);
+        let add68_out1 = add65_out1.add(linear55_out1);
+        add68_out1
     }
 }
 #[derive(Module, Debug)]
@@ -2169,62 +2354,70 @@ impl Submodule9 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add69_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add68_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization29_out1 = {
-            let dtype = add69_out1.clone().dtype();
+            let dtype = add68_out1.clone().dtype();
             self.layernormalization29
-                .forward(add69_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add68_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear56_out1 = self.linear56.forward(layernormalization29_out1);
         let gelu14_out1 = burn::tensor::activation::gelu(linear56_out1);
         let linear57_out1 = self.linear57.forward(gelu14_out1);
-        let add70_out1 = add69_out1.add(linear57_out1);
+        let add69_out1 = add68_out1.add(linear57_out1);
         let layernormalization30_out1 = {
-            let dtype = add70_out1.clone().dtype();
+            let dtype = add69_out1.clone().dtype();
             self.layernormalization30
-                .forward(add70_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add69_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear58_out1 = self.linear58.forward(layernormalization30_out1);
-        let reshape41_out1 = linear58_out1.reshape(concat8_out1);
-        let transpose29_out1 = reshape41_out1.permute([2, 0, 3, 1, 4]);
-        let slice102_out1 = transpose29_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze47_out1 = slice102_out1.squeeze_dims::<4>(&[0]);
-        let slice103_out1 = transpose29_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze48_out1 = slice103_out1.squeeze_dims::<4>(&[0]);
-        let slice104_out1 = transpose29_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze49_out1 = slice104_out1.squeeze_dims::<4>(&[0]);
-        let mul60_out1 = squeeze47_out1.clone().mul(reshape12_out1.clone());
-        let slice105_out1 = squeeze47_out1.clone().slice(s![.., .., .., 32..]);
-        let neg29_out1 = slice105_out1.neg();
-        let slice106_out1 = squeeze47_out1.slice(s![.., .., .., 0..32]);
-        let concat37_out1 = burn::tensor::Tensor::cat(
-            [neg29_out1, slice106_out1].into(),
-            3,
-        );
-        let mul61_out1 = concat37_out1.mul(reshape13_out1.clone());
-        let add71_out1 = mul60_out1.add(mul61_out1);
-        let mul62_out1 = squeeze48_out1.clone().mul(reshape12_out1.clone());
-        let slice107_out1 = squeeze48_out1.clone().slice(s![.., .., .., 32..]);
-        let neg30_out1 = slice107_out1.neg();
-        let slice108_out1 = squeeze48_out1.slice(s![.., .., .., 0..32]);
+        let reshape40_out1 = linear58_out1.reshape(concat9_out1);
+        let slice100_out1 = reshape40_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze47_out1 = slice100_out1.squeeze_dims::<4>(&[2]);
+        let slice101_out1 = reshape40_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze48_out1 = slice101_out1.squeeze_dims::<4>(&[2]);
+        let slice102_out1 = reshape40_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze49_out1 = slice102_out1.squeeze_dims::<4>(&[2]);
+        let mul60_out1 = squeeze47_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice103_out1 = squeeze47_out1.clone().slice(s![.., .., .., 32..]);
+        let neg29_out1 = slice103_out1.neg();
+        let slice104_out1 = squeeze47_out1.slice(s![.., .., .., 0..32]);
         let concat38_out1 = burn::tensor::Tensor::cat(
-            [neg30_out1, slice108_out1].into(),
+            [neg29_out1, slice104_out1].into(),
             3,
         );
-        let mul63_out1 = concat38_out1.mul(reshape13_out1.clone());
-        let add72_out1 = mul62_out1.add(mul63_out1);
+        let mul61_out1 = concat38_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add70_out1 = mul60_out1.add(mul61_out1);
+        let mul62_out1 = squeeze48_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice105_out1 = squeeze48_out1.clone().slice(s![.., .., .., 32..]);
+        let neg30_out1 = slice105_out1.neg();
+        let slice106_out1 = squeeze48_out1.slice(s![.., .., .., 0..32]);
+        let concat39_out1 = burn::tensor::Tensor::cat(
+            [neg30_out1, slice106_out1].into(),
+            3,
+        );
+        let mul63_out1 = concat39_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add71_out1 = mul62_out1.add(mul63_out1);
+        let transpose57_out1 = add70_out1.permute([0, 2, 1, 3]);
+        let transpose58_out1 = add71_out1.permute([0, 2, 1, 3]);
+        let transpose59_out1 = squeeze49_out1.permute([0, 2, 1, 3]);
         let (attention15_out1,) = {
-            let q = add71_out1;
-            let k = add72_out1;
-            let v = squeeze49_out1;
+            let q = transpose57_out1;
+            let k = transpose58_out1;
+            let v = transpose59_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention15_out1 = burn::tensor::module::attention(
@@ -2245,59 +2438,66 @@ impl Submodule9 {
             };
             (attention15_out1,)
         };
-        let transpose30_out1 = attention15_out1.permute([0, 2, 1, 3]);
-        let reshape42_out1 = transpose30_out1.reshape(concat6_out1);
-        let linear59_out1 = self.linear59.forward(reshape42_out1);
-        let add73_out1 = add70_out1.add(linear59_out1);
+        let transpose60_out1 = attention15_out1.permute([0, 2, 1, 3]);
+        let reshape41_out1 = transpose60_out1.reshape(concat7_out1);
+        let linear59_out1 = self.linear59.forward(reshape41_out1);
+        let add72_out1 = add69_out1.add(linear59_out1);
         let layernormalization31_out1 = {
-            let dtype = add73_out1.clone().dtype();
+            let dtype = add72_out1.clone().dtype();
             self.layernormalization31
-                .forward(add73_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add72_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear60_out1 = self.linear60.forward(layernormalization31_out1);
         let gelu15_out1 = burn::tensor::activation::gelu(linear60_out1);
         let linear61_out1 = self.linear61.forward(gelu15_out1);
-        let add74_out1 = add73_out1.add(linear61_out1);
+        let add73_out1 = add72_out1.add(linear61_out1);
         let layernormalization32_out1 = {
-            let dtype = add74_out1.clone().dtype();
+            let dtype = add73_out1.clone().dtype();
             self.layernormalization32
-                .forward(add74_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add73_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear62_out1 = self.linear62.forward(layernormalization32_out1);
-        let reshape43_out1 = linear62_out1.reshape(concat8_out1);
-        let transpose31_out1 = reshape43_out1.permute([2, 0, 3, 1, 4]);
-        let slice109_out1 = transpose31_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze50_out1 = slice109_out1.squeeze_dims::<4>(&[0]);
-        let slice110_out1 = transpose31_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze51_out1 = slice110_out1.squeeze_dims::<4>(&[0]);
-        let slice111_out1 = transpose31_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze52_out1 = slice111_out1.squeeze_dims::<4>(&[0]);
-        let mul64_out1 = squeeze50_out1.clone().mul(reshape12_out1.clone());
-        let slice112_out1 = squeeze50_out1.clone().slice(s![.., .., .., 32..]);
-        let neg31_out1 = slice112_out1.neg();
-        let slice113_out1 = squeeze50_out1.slice(s![.., .., .., 0..32]);
-        let concat39_out1 = burn::tensor::Tensor::cat(
-            [neg31_out1, slice113_out1].into(),
-            3,
-        );
-        let mul65_out1 = concat39_out1.mul(reshape13_out1.clone());
-        let add75_out1 = mul64_out1.add(mul65_out1);
-        let mul66_out1 = squeeze51_out1.clone().mul(reshape12_out1);
-        let slice114_out1 = squeeze51_out1.clone().slice(s![.., .., .., 32..]);
-        let neg32_out1 = slice114_out1.neg();
-        let slice115_out1 = squeeze51_out1.slice(s![.., .., .., 0..32]);
+        let reshape42_out1 = linear62_out1.reshape(concat9_out1);
+        let slice107_out1 = reshape42_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze50_out1 = slice107_out1.squeeze_dims::<4>(&[2]);
+        let slice108_out1 = reshape42_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze51_out1 = slice108_out1.squeeze_dims::<4>(&[2]);
+        let slice109_out1 = reshape42_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze52_out1 = slice109_out1.squeeze_dims::<4>(&[2]);
+        let mul64_out1 = squeeze50_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice110_out1 = squeeze50_out1.clone().slice(s![.., .., .., 32..]);
+        let neg31_out1 = slice110_out1.neg();
+        let slice111_out1 = squeeze50_out1.slice(s![.., .., .., 0..32]);
         let concat40_out1 = burn::tensor::Tensor::cat(
-            [neg32_out1, slice115_out1].into(),
+            [neg31_out1, slice111_out1].into(),
             3,
         );
-        let mul67_out1 = concat40_out1.mul(reshape13_out1);
-        let add76_out1 = mul66_out1.add(mul67_out1);
+        let mul65_out1 = concat40_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add74_out1 = mul64_out1.add(mul65_out1);
+        let mul66_out1 = squeeze51_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice112_out1 = squeeze51_out1.clone().slice(s![.., .., .., 32..]);
+        let neg32_out1 = slice112_out1.neg();
+        let slice113_out1 = squeeze51_out1.slice(s![.., .., .., 0..32]);
+        let concat41_out1 = burn::tensor::Tensor::cat(
+            [neg32_out1, slice113_out1].into(),
+            3,
+        );
+        let mul67_out1 = concat41_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add75_out1 = mul66_out1.add(mul67_out1);
+        let transpose61_out1 = add74_out1.permute([0, 2, 1, 3]);
+        let transpose62_out1 = add75_out1.permute([0, 2, 1, 3]);
+        let transpose63_out1 = squeeze52_out1.permute([0, 2, 1, 3]);
         let (attention16_out1,) = {
-            let q = add75_out1;
-            let k = add76_out1;
-            let v = squeeze52_out1;
+            let q = transpose61_out1;
+            let k = transpose62_out1;
+            let v = transpose63_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention16_out1 = burn::tensor::module::attention(
@@ -2318,11 +2518,11 @@ impl Submodule9 {
             };
             (attention16_out1,)
         };
-        let transpose32_out1 = attention16_out1.permute([0, 2, 1, 3]);
-        let reshape44_out1 = transpose32_out1.reshape(concat6_out1);
-        let linear63_out1 = self.linear63.forward(reshape44_out1);
-        let add77_out1 = add74_out1.add(linear63_out1);
-        add77_out1
+        let transpose64_out1 = attention16_out1.permute([0, 2, 1, 3]);
+        let reshape43_out1 = transpose64_out1.reshape(concat7_out1);
+        let linear63_out1 = self.linear63.forward(reshape43_out1);
+        let add76_out1 = add73_out1.add(linear63_out1);
+        add76_out1
     }
 }
 #[derive(Module, Debug)]
@@ -2388,62 +2588,70 @@ impl Submodule10 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add77_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add76_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization33_out1 = {
-            let dtype = add77_out1.clone().dtype();
+            let dtype = add76_out1.clone().dtype();
             self.layernormalization33
-                .forward(add77_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add76_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear64_out1 = self.linear64.forward(layernormalization33_out1);
         let gelu16_out1 = burn::tensor::activation::gelu(linear64_out1);
         let linear65_out1 = self.linear65.forward(gelu16_out1);
-        let add78_out1 = add77_out1.add(linear65_out1);
+        let add77_out1 = add76_out1.add(linear65_out1);
         let layernormalization34_out1 = {
-            let dtype = add78_out1.clone().dtype();
+            let dtype = add77_out1.clone().dtype();
             self.layernormalization34
-                .forward(add78_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add77_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear66_out1 = self.linear66.forward(layernormalization34_out1);
-        let reshape45_out1 = linear66_out1.reshape(concat8_out1);
-        let transpose33_out1 = reshape45_out1.permute([2, 0, 3, 1, 4]);
-        let slice116_out1 = transpose33_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze53_out1 = slice116_out1.squeeze_dims::<4>(&[0]);
-        let slice117_out1 = transpose33_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze54_out1 = slice117_out1.squeeze_dims::<4>(&[0]);
-        let slice118_out1 = transpose33_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze55_out1 = slice118_out1.squeeze_dims::<4>(&[0]);
-        let mul68_out1 = squeeze53_out1.clone().mul(reshape12_out1.clone());
-        let slice119_out1 = squeeze53_out1.clone().slice(s![.., .., .., 32..]);
-        let neg33_out1 = slice119_out1.neg();
-        let slice120_out1 = squeeze53_out1.slice(s![.., .., .., 0..32]);
-        let concat41_out1 = burn::tensor::Tensor::cat(
-            [neg33_out1, slice120_out1].into(),
-            3,
-        );
-        let mul69_out1 = concat41_out1.mul(reshape13_out1.clone());
-        let add79_out1 = mul68_out1.add(mul69_out1);
-        let mul70_out1 = squeeze54_out1.clone().mul(reshape12_out1.clone());
-        let slice121_out1 = squeeze54_out1.clone().slice(s![.., .., .., 32..]);
-        let neg34_out1 = slice121_out1.neg();
-        let slice122_out1 = squeeze54_out1.slice(s![.., .., .., 0..32]);
+        let reshape44_out1 = linear66_out1.reshape(concat9_out1);
+        let slice114_out1 = reshape44_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze53_out1 = slice114_out1.squeeze_dims::<4>(&[2]);
+        let slice115_out1 = reshape44_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze54_out1 = slice115_out1.squeeze_dims::<4>(&[2]);
+        let slice116_out1 = reshape44_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze55_out1 = slice116_out1.squeeze_dims::<4>(&[2]);
+        let mul68_out1 = squeeze53_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice117_out1 = squeeze53_out1.clone().slice(s![.., .., .., 32..]);
+        let neg33_out1 = slice117_out1.neg();
+        let slice118_out1 = squeeze53_out1.slice(s![.., .., .., 0..32]);
         let concat42_out1 = burn::tensor::Tensor::cat(
-            [neg34_out1, slice122_out1].into(),
+            [neg33_out1, slice118_out1].into(),
             3,
         );
-        let mul71_out1 = concat42_out1.mul(reshape13_out1.clone());
-        let add80_out1 = mul70_out1.add(mul71_out1);
+        let mul69_out1 = concat42_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add78_out1 = mul68_out1.add(mul69_out1);
+        let mul70_out1 = squeeze54_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice119_out1 = squeeze54_out1.clone().slice(s![.., .., .., 32..]);
+        let neg34_out1 = slice119_out1.neg();
+        let slice120_out1 = squeeze54_out1.slice(s![.., .., .., 0..32]);
+        let concat43_out1 = burn::tensor::Tensor::cat(
+            [neg34_out1, slice120_out1].into(),
+            3,
+        );
+        let mul71_out1 = concat43_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add79_out1 = mul70_out1.add(mul71_out1);
+        let transpose65_out1 = add78_out1.permute([0, 2, 1, 3]);
+        let transpose66_out1 = add79_out1.permute([0, 2, 1, 3]);
+        let transpose67_out1 = squeeze55_out1.permute([0, 2, 1, 3]);
         let (attention17_out1,) = {
-            let q = add79_out1;
-            let k = add80_out1;
-            let v = squeeze55_out1;
+            let q = transpose65_out1;
+            let k = transpose66_out1;
+            let v = transpose67_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention17_out1 = burn::tensor::module::attention(
@@ -2464,59 +2672,66 @@ impl Submodule10 {
             };
             (attention17_out1,)
         };
-        let transpose34_out1 = attention17_out1.permute([0, 2, 1, 3]);
-        let reshape46_out1 = transpose34_out1.reshape(concat6_out1);
-        let linear67_out1 = self.linear67.forward(reshape46_out1);
-        let add81_out1 = add78_out1.add(linear67_out1);
+        let transpose68_out1 = attention17_out1.permute([0, 2, 1, 3]);
+        let reshape45_out1 = transpose68_out1.reshape(concat7_out1);
+        let linear67_out1 = self.linear67.forward(reshape45_out1);
+        let add80_out1 = add77_out1.add(linear67_out1);
         let layernormalization35_out1 = {
-            let dtype = add81_out1.clone().dtype();
+            let dtype = add80_out1.clone().dtype();
             self.layernormalization35
-                .forward(add81_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add80_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear68_out1 = self.linear68.forward(layernormalization35_out1);
         let gelu17_out1 = burn::tensor::activation::gelu(linear68_out1);
         let linear69_out1 = self.linear69.forward(gelu17_out1);
-        let add82_out1 = add81_out1.add(linear69_out1);
+        let add81_out1 = add80_out1.add(linear69_out1);
         let layernormalization36_out1 = {
-            let dtype = add82_out1.clone().dtype();
+            let dtype = add81_out1.clone().dtype();
             self.layernormalization36
-                .forward(add82_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add81_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear70_out1 = self.linear70.forward(layernormalization36_out1);
-        let reshape47_out1 = linear70_out1.reshape(concat8_out1);
-        let transpose35_out1 = reshape47_out1.permute([2, 0, 3, 1, 4]);
-        let slice123_out1 = transpose35_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze56_out1 = slice123_out1.squeeze_dims::<4>(&[0]);
-        let slice124_out1 = transpose35_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze57_out1 = slice124_out1.squeeze_dims::<4>(&[0]);
-        let slice125_out1 = transpose35_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze58_out1 = slice125_out1.squeeze_dims::<4>(&[0]);
-        let mul72_out1 = squeeze56_out1.clone().mul(reshape12_out1.clone());
-        let slice126_out1 = squeeze56_out1.clone().slice(s![.., .., .., 32..]);
-        let neg35_out1 = slice126_out1.neg();
-        let slice127_out1 = squeeze56_out1.slice(s![.., .., .., 0..32]);
-        let concat43_out1 = burn::tensor::Tensor::cat(
-            [neg35_out1, slice127_out1].into(),
-            3,
-        );
-        let mul73_out1 = concat43_out1.mul(reshape13_out1.clone());
-        let add83_out1 = mul72_out1.add(mul73_out1);
-        let mul74_out1 = squeeze57_out1.clone().mul(reshape12_out1);
-        let slice128_out1 = squeeze57_out1.clone().slice(s![.., .., .., 32..]);
-        let neg36_out1 = slice128_out1.neg();
-        let slice129_out1 = squeeze57_out1.slice(s![.., .., .., 0..32]);
+        let reshape46_out1 = linear70_out1.reshape(concat9_out1);
+        let slice121_out1 = reshape46_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze56_out1 = slice121_out1.squeeze_dims::<4>(&[2]);
+        let slice122_out1 = reshape46_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze57_out1 = slice122_out1.squeeze_dims::<4>(&[2]);
+        let slice123_out1 = reshape46_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze58_out1 = slice123_out1.squeeze_dims::<4>(&[2]);
+        let mul72_out1 = squeeze56_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice124_out1 = squeeze56_out1.clone().slice(s![.., .., .., 32..]);
+        let neg35_out1 = slice124_out1.neg();
+        let slice125_out1 = squeeze56_out1.slice(s![.., .., .., 0..32]);
         let concat44_out1 = burn::tensor::Tensor::cat(
-            [neg36_out1, slice129_out1].into(),
+            [neg35_out1, slice125_out1].into(),
             3,
         );
-        let mul75_out1 = concat44_out1.mul(reshape13_out1);
-        let add84_out1 = mul74_out1.add(mul75_out1);
+        let mul73_out1 = concat44_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add82_out1 = mul72_out1.add(mul73_out1);
+        let mul74_out1 = squeeze57_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice126_out1 = squeeze57_out1.clone().slice(s![.., .., .., 32..]);
+        let neg36_out1 = slice126_out1.neg();
+        let slice127_out1 = squeeze57_out1.slice(s![.., .., .., 0..32]);
+        let concat45_out1 = burn::tensor::Tensor::cat(
+            [neg36_out1, slice127_out1].into(),
+            3,
+        );
+        let mul75_out1 = concat45_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add83_out1 = mul74_out1.add(mul75_out1);
+        let transpose69_out1 = add82_out1.permute([0, 2, 1, 3]);
+        let transpose70_out1 = add83_out1.permute([0, 2, 1, 3]);
+        let transpose71_out1 = squeeze58_out1.permute([0, 2, 1, 3]);
         let (attention18_out1,) = {
-            let q = add83_out1;
-            let k = add84_out1;
-            let v = squeeze58_out1;
+            let q = transpose69_out1;
+            let k = transpose70_out1;
+            let v = transpose71_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention18_out1 = burn::tensor::module::attention(
@@ -2537,11 +2752,11 @@ impl Submodule10 {
             };
             (attention18_out1,)
         };
-        let transpose36_out1 = attention18_out1.permute([0, 2, 1, 3]);
-        let reshape48_out1 = transpose36_out1.reshape(concat6_out1);
-        let linear71_out1 = self.linear71.forward(reshape48_out1);
-        let add85_out1 = add82_out1.add(linear71_out1);
-        add85_out1
+        let transpose72_out1 = attention18_out1.permute([0, 2, 1, 3]);
+        let reshape47_out1 = transpose72_out1.reshape(concat7_out1);
+        let linear71_out1 = self.linear71.forward(reshape47_out1);
+        let add84_out1 = add81_out1.add(linear71_out1);
+        add84_out1
     }
 }
 #[derive(Module, Debug)]
@@ -2607,62 +2822,70 @@ impl Submodule11 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add85_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add84_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization37_out1 = {
-            let dtype = add85_out1.clone().dtype();
+            let dtype = add84_out1.clone().dtype();
             self.layernormalization37
-                .forward(add85_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add84_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear72_out1 = self.linear72.forward(layernormalization37_out1);
         let gelu18_out1 = burn::tensor::activation::gelu(linear72_out1);
         let linear73_out1 = self.linear73.forward(gelu18_out1);
-        let add86_out1 = add85_out1.add(linear73_out1);
+        let add85_out1 = add84_out1.add(linear73_out1);
         let layernormalization38_out1 = {
-            let dtype = add86_out1.clone().dtype();
+            let dtype = add85_out1.clone().dtype();
             self.layernormalization38
-                .forward(add86_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add85_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear74_out1 = self.linear74.forward(layernormalization38_out1);
-        let reshape49_out1 = linear74_out1.reshape(concat8_out1);
-        let transpose37_out1 = reshape49_out1.permute([2, 0, 3, 1, 4]);
-        let slice130_out1 = transpose37_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze59_out1 = slice130_out1.squeeze_dims::<4>(&[0]);
-        let slice131_out1 = transpose37_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze60_out1 = slice131_out1.squeeze_dims::<4>(&[0]);
-        let slice132_out1 = transpose37_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze61_out1 = slice132_out1.squeeze_dims::<4>(&[0]);
-        let mul76_out1 = squeeze59_out1.clone().mul(reshape12_out1.clone());
-        let slice133_out1 = squeeze59_out1.clone().slice(s![.., .., .., 32..]);
-        let neg37_out1 = slice133_out1.neg();
-        let slice134_out1 = squeeze59_out1.slice(s![.., .., .., 0..32]);
-        let concat45_out1 = burn::tensor::Tensor::cat(
-            [neg37_out1, slice134_out1].into(),
-            3,
-        );
-        let mul77_out1 = concat45_out1.mul(reshape13_out1.clone());
-        let add87_out1 = mul76_out1.add(mul77_out1);
-        let mul78_out1 = squeeze60_out1.clone().mul(reshape12_out1.clone());
-        let slice135_out1 = squeeze60_out1.clone().slice(s![.., .., .., 32..]);
-        let neg38_out1 = slice135_out1.neg();
-        let slice136_out1 = squeeze60_out1.slice(s![.., .., .., 0..32]);
+        let reshape48_out1 = linear74_out1.reshape(concat9_out1);
+        let slice128_out1 = reshape48_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze59_out1 = slice128_out1.squeeze_dims::<4>(&[2]);
+        let slice129_out1 = reshape48_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze60_out1 = slice129_out1.squeeze_dims::<4>(&[2]);
+        let slice130_out1 = reshape48_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze61_out1 = slice130_out1.squeeze_dims::<4>(&[2]);
+        let mul76_out1 = squeeze59_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice131_out1 = squeeze59_out1.clone().slice(s![.., .., .., 32..]);
+        let neg37_out1 = slice131_out1.neg();
+        let slice132_out1 = squeeze59_out1.slice(s![.., .., .., 0..32]);
         let concat46_out1 = burn::tensor::Tensor::cat(
-            [neg38_out1, slice136_out1].into(),
+            [neg37_out1, slice132_out1].into(),
             3,
         );
-        let mul79_out1 = concat46_out1.mul(reshape13_out1.clone());
-        let add88_out1 = mul78_out1.add(mul79_out1);
+        let mul77_out1 = concat46_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add86_out1 = mul76_out1.add(mul77_out1);
+        let mul78_out1 = squeeze60_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice133_out1 = squeeze60_out1.clone().slice(s![.., .., .., 32..]);
+        let neg38_out1 = slice133_out1.neg();
+        let slice134_out1 = squeeze60_out1.slice(s![.., .., .., 0..32]);
+        let concat47_out1 = burn::tensor::Tensor::cat(
+            [neg38_out1, slice134_out1].into(),
+            3,
+        );
+        let mul79_out1 = concat47_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add87_out1 = mul78_out1.add(mul79_out1);
+        let transpose73_out1 = add86_out1.permute([0, 2, 1, 3]);
+        let transpose74_out1 = add87_out1.permute([0, 2, 1, 3]);
+        let transpose75_out1 = squeeze61_out1.permute([0, 2, 1, 3]);
         let (attention19_out1,) = {
-            let q = add87_out1;
-            let k = add88_out1;
-            let v = squeeze61_out1;
+            let q = transpose73_out1;
+            let k = transpose74_out1;
+            let v = transpose75_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention19_out1 = burn::tensor::module::attention(
@@ -2683,59 +2906,66 @@ impl Submodule11 {
             };
             (attention19_out1,)
         };
-        let transpose38_out1 = attention19_out1.permute([0, 2, 1, 3]);
-        let reshape50_out1 = transpose38_out1.reshape(concat6_out1);
-        let linear75_out1 = self.linear75.forward(reshape50_out1);
-        let add89_out1 = add86_out1.add(linear75_out1);
+        let transpose76_out1 = attention19_out1.permute([0, 2, 1, 3]);
+        let reshape49_out1 = transpose76_out1.reshape(concat7_out1);
+        let linear75_out1 = self.linear75.forward(reshape49_out1);
+        let add88_out1 = add85_out1.add(linear75_out1);
         let layernormalization39_out1 = {
-            let dtype = add89_out1.clone().dtype();
+            let dtype = add88_out1.clone().dtype();
             self.layernormalization39
-                .forward(add89_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add88_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear76_out1 = self.linear76.forward(layernormalization39_out1);
         let gelu19_out1 = burn::tensor::activation::gelu(linear76_out1);
         let linear77_out1 = self.linear77.forward(gelu19_out1);
-        let add90_out1 = add89_out1.add(linear77_out1);
+        let add89_out1 = add88_out1.add(linear77_out1);
         let layernormalization40_out1 = {
-            let dtype = add90_out1.clone().dtype();
+            let dtype = add89_out1.clone().dtype();
             self.layernormalization40
-                .forward(add90_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add89_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear78_out1 = self.linear78.forward(layernormalization40_out1);
-        let reshape51_out1 = linear78_out1.reshape(concat8_out1);
-        let transpose39_out1 = reshape51_out1.permute([2, 0, 3, 1, 4]);
-        let slice137_out1 = transpose39_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze62_out1 = slice137_out1.squeeze_dims::<4>(&[0]);
-        let slice138_out1 = transpose39_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze63_out1 = slice138_out1.squeeze_dims::<4>(&[0]);
-        let slice139_out1 = transpose39_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze64_out1 = slice139_out1.squeeze_dims::<4>(&[0]);
-        let mul80_out1 = squeeze62_out1.clone().mul(reshape12_out1.clone());
-        let slice140_out1 = squeeze62_out1.clone().slice(s![.., .., .., 32..]);
-        let neg39_out1 = slice140_out1.neg();
-        let slice141_out1 = squeeze62_out1.slice(s![.., .., .., 0..32]);
-        let concat47_out1 = burn::tensor::Tensor::cat(
-            [neg39_out1, slice141_out1].into(),
-            3,
-        );
-        let mul81_out1 = concat47_out1.mul(reshape13_out1.clone());
-        let add91_out1 = mul80_out1.add(mul81_out1);
-        let mul82_out1 = squeeze63_out1.clone().mul(reshape12_out1);
-        let slice142_out1 = squeeze63_out1.clone().slice(s![.., .., .., 32..]);
-        let neg40_out1 = slice142_out1.neg();
-        let slice143_out1 = squeeze63_out1.slice(s![.., .., .., 0..32]);
+        let reshape50_out1 = linear78_out1.reshape(concat9_out1);
+        let slice135_out1 = reshape50_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze62_out1 = slice135_out1.squeeze_dims::<4>(&[2]);
+        let slice136_out1 = reshape50_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze63_out1 = slice136_out1.squeeze_dims::<4>(&[2]);
+        let slice137_out1 = reshape50_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze64_out1 = slice137_out1.squeeze_dims::<4>(&[2]);
+        let mul80_out1 = squeeze62_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice138_out1 = squeeze62_out1.clone().slice(s![.., .., .., 32..]);
+        let neg39_out1 = slice138_out1.neg();
+        let slice139_out1 = squeeze62_out1.slice(s![.., .., .., 0..32]);
         let concat48_out1 = burn::tensor::Tensor::cat(
-            [neg40_out1, slice143_out1].into(),
+            [neg39_out1, slice139_out1].into(),
             3,
         );
-        let mul83_out1 = concat48_out1.mul(reshape13_out1);
-        let add92_out1 = mul82_out1.add(mul83_out1);
+        let mul81_out1 = concat48_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add90_out1 = mul80_out1.add(mul81_out1);
+        let mul82_out1 = squeeze63_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice140_out1 = squeeze63_out1.clone().slice(s![.., .., .., 32..]);
+        let neg40_out1 = slice140_out1.neg();
+        let slice141_out1 = squeeze63_out1.slice(s![.., .., .., 0..32]);
+        let concat49_out1 = burn::tensor::Tensor::cat(
+            [neg40_out1, slice141_out1].into(),
+            3,
+        );
+        let mul83_out1 = concat49_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add91_out1 = mul82_out1.add(mul83_out1);
+        let transpose77_out1 = add90_out1.permute([0, 2, 1, 3]);
+        let transpose78_out1 = add91_out1.permute([0, 2, 1, 3]);
+        let transpose79_out1 = squeeze64_out1.permute([0, 2, 1, 3]);
         let (attention20_out1,) = {
-            let q = add91_out1;
-            let k = add92_out1;
-            let v = squeeze64_out1;
+            let q = transpose77_out1;
+            let k = transpose78_out1;
+            let v = transpose79_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention20_out1 = burn::tensor::module::attention(
@@ -2756,11 +2986,11 @@ impl Submodule11 {
             };
             (attention20_out1,)
         };
-        let transpose40_out1 = attention20_out1.permute([0, 2, 1, 3]);
-        let reshape52_out1 = transpose40_out1.reshape(concat6_out1);
-        let linear79_out1 = self.linear79.forward(reshape52_out1);
-        let add93_out1 = add90_out1.add(linear79_out1);
-        add93_out1
+        let transpose80_out1 = attention20_out1.permute([0, 2, 1, 3]);
+        let reshape51_out1 = transpose80_out1.reshape(concat7_out1);
+        let linear79_out1 = self.linear79.forward(reshape51_out1);
+        let add92_out1 = add89_out1.add(linear79_out1);
+        add92_out1
     }
 }
 #[derive(Module, Debug)]
@@ -2826,62 +3056,70 @@ impl Submodule12 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add93_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add92_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization41_out1 = {
-            let dtype = add93_out1.clone().dtype();
+            let dtype = add92_out1.clone().dtype();
             self.layernormalization41
-                .forward(add93_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add92_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear80_out1 = self.linear80.forward(layernormalization41_out1);
         let gelu20_out1 = burn::tensor::activation::gelu(linear80_out1);
         let linear81_out1 = self.linear81.forward(gelu20_out1);
-        let add94_out1 = add93_out1.add(linear81_out1);
+        let add93_out1 = add92_out1.add(linear81_out1);
         let layernormalization42_out1 = {
-            let dtype = add94_out1.clone().dtype();
+            let dtype = add93_out1.clone().dtype();
             self.layernormalization42
-                .forward(add94_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add93_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear82_out1 = self.linear82.forward(layernormalization42_out1);
-        let reshape53_out1 = linear82_out1.reshape(concat8_out1);
-        let transpose41_out1 = reshape53_out1.permute([2, 0, 3, 1, 4]);
-        let slice144_out1 = transpose41_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze65_out1 = slice144_out1.squeeze_dims::<4>(&[0]);
-        let slice145_out1 = transpose41_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze66_out1 = slice145_out1.squeeze_dims::<4>(&[0]);
-        let slice146_out1 = transpose41_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze67_out1 = slice146_out1.squeeze_dims::<4>(&[0]);
-        let mul84_out1 = squeeze65_out1.clone().mul(reshape12_out1.clone());
-        let slice147_out1 = squeeze65_out1.clone().slice(s![.., .., .., 32..]);
-        let neg41_out1 = slice147_out1.neg();
-        let slice148_out1 = squeeze65_out1.slice(s![.., .., .., 0..32]);
-        let concat49_out1 = burn::tensor::Tensor::cat(
-            [neg41_out1, slice148_out1].into(),
-            3,
-        );
-        let mul85_out1 = concat49_out1.mul(reshape13_out1.clone());
-        let add95_out1 = mul84_out1.add(mul85_out1);
-        let mul86_out1 = squeeze66_out1.clone().mul(reshape12_out1.clone());
-        let slice149_out1 = squeeze66_out1.clone().slice(s![.., .., .., 32..]);
-        let neg42_out1 = slice149_out1.neg();
-        let slice150_out1 = squeeze66_out1.slice(s![.., .., .., 0..32]);
+        let reshape52_out1 = linear82_out1.reshape(concat9_out1);
+        let slice142_out1 = reshape52_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze65_out1 = slice142_out1.squeeze_dims::<4>(&[2]);
+        let slice143_out1 = reshape52_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze66_out1 = slice143_out1.squeeze_dims::<4>(&[2]);
+        let slice144_out1 = reshape52_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze67_out1 = slice144_out1.squeeze_dims::<4>(&[2]);
+        let mul84_out1 = squeeze65_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice145_out1 = squeeze65_out1.clone().slice(s![.., .., .., 32..]);
+        let neg41_out1 = slice145_out1.neg();
+        let slice146_out1 = squeeze65_out1.slice(s![.., .., .., 0..32]);
         let concat50_out1 = burn::tensor::Tensor::cat(
-            [neg42_out1, slice150_out1].into(),
+            [neg41_out1, slice146_out1].into(),
             3,
         );
-        let mul87_out1 = concat50_out1.mul(reshape13_out1.clone());
-        let add96_out1 = mul86_out1.add(mul87_out1);
+        let mul85_out1 = concat50_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add94_out1 = mul84_out1.add(mul85_out1);
+        let mul86_out1 = squeeze66_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice147_out1 = squeeze66_out1.clone().slice(s![.., .., .., 32..]);
+        let neg42_out1 = slice147_out1.neg();
+        let slice148_out1 = squeeze66_out1.slice(s![.., .., .., 0..32]);
+        let concat51_out1 = burn::tensor::Tensor::cat(
+            [neg42_out1, slice148_out1].into(),
+            3,
+        );
+        let mul87_out1 = concat51_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add95_out1 = mul86_out1.add(mul87_out1);
+        let transpose81_out1 = add94_out1.permute([0, 2, 1, 3]);
+        let transpose82_out1 = add95_out1.permute([0, 2, 1, 3]);
+        let transpose83_out1 = squeeze67_out1.permute([0, 2, 1, 3]);
         let (attention21_out1,) = {
-            let q = add95_out1;
-            let k = add96_out1;
-            let v = squeeze67_out1;
+            let q = transpose81_out1;
+            let k = transpose82_out1;
+            let v = transpose83_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention21_out1 = burn::tensor::module::attention(
@@ -2902,59 +3140,66 @@ impl Submodule12 {
             };
             (attention21_out1,)
         };
-        let transpose42_out1 = attention21_out1.permute([0, 2, 1, 3]);
-        let reshape54_out1 = transpose42_out1.reshape(concat6_out1);
-        let linear83_out1 = self.linear83.forward(reshape54_out1);
-        let add97_out1 = add94_out1.add(linear83_out1);
+        let transpose84_out1 = attention21_out1.permute([0, 2, 1, 3]);
+        let reshape53_out1 = transpose84_out1.reshape(concat7_out1);
+        let linear83_out1 = self.linear83.forward(reshape53_out1);
+        let add96_out1 = add93_out1.add(linear83_out1);
         let layernormalization43_out1 = {
-            let dtype = add97_out1.clone().dtype();
+            let dtype = add96_out1.clone().dtype();
             self.layernormalization43
-                .forward(add97_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add96_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear84_out1 = self.linear84.forward(layernormalization43_out1);
         let gelu21_out1 = burn::tensor::activation::gelu(linear84_out1);
         let linear85_out1 = self.linear85.forward(gelu21_out1);
-        let add98_out1 = add97_out1.add(linear85_out1);
+        let add97_out1 = add96_out1.add(linear85_out1);
         let layernormalization44_out1 = {
-            let dtype = add98_out1.clone().dtype();
+            let dtype = add97_out1.clone().dtype();
             self.layernormalization44
-                .forward(add98_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add97_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear86_out1 = self.linear86.forward(layernormalization44_out1);
-        let reshape55_out1 = linear86_out1.reshape(concat8_out1);
-        let transpose43_out1 = reshape55_out1.permute([2, 0, 3, 1, 4]);
-        let slice151_out1 = transpose43_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze68_out1 = slice151_out1.squeeze_dims::<4>(&[0]);
-        let slice152_out1 = transpose43_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze69_out1 = slice152_out1.squeeze_dims::<4>(&[0]);
-        let slice153_out1 = transpose43_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze70_out1 = slice153_out1.squeeze_dims::<4>(&[0]);
-        let mul88_out1 = squeeze68_out1.clone().mul(reshape12_out1.clone());
-        let slice154_out1 = squeeze68_out1.clone().slice(s![.., .., .., 32..]);
-        let neg43_out1 = slice154_out1.neg();
-        let slice155_out1 = squeeze68_out1.slice(s![.., .., .., 0..32]);
-        let concat51_out1 = burn::tensor::Tensor::cat(
-            [neg43_out1, slice155_out1].into(),
-            3,
-        );
-        let mul89_out1 = concat51_out1.mul(reshape13_out1.clone());
-        let add99_out1 = mul88_out1.add(mul89_out1);
-        let mul90_out1 = squeeze69_out1.clone().mul(reshape12_out1);
-        let slice156_out1 = squeeze69_out1.clone().slice(s![.., .., .., 32..]);
-        let neg44_out1 = slice156_out1.neg();
-        let slice157_out1 = squeeze69_out1.slice(s![.., .., .., 0..32]);
+        let reshape54_out1 = linear86_out1.reshape(concat9_out1);
+        let slice149_out1 = reshape54_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze68_out1 = slice149_out1.squeeze_dims::<4>(&[2]);
+        let slice150_out1 = reshape54_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze69_out1 = slice150_out1.squeeze_dims::<4>(&[2]);
+        let slice151_out1 = reshape54_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze70_out1 = slice151_out1.squeeze_dims::<4>(&[2]);
+        let mul88_out1 = squeeze68_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice152_out1 = squeeze68_out1.clone().slice(s![.., .., .., 32..]);
+        let neg43_out1 = slice152_out1.neg();
+        let slice153_out1 = squeeze68_out1.slice(s![.., .., .., 0..32]);
         let concat52_out1 = burn::tensor::Tensor::cat(
-            [neg44_out1, slice157_out1].into(),
+            [neg43_out1, slice153_out1].into(),
             3,
         );
-        let mul91_out1 = concat52_out1.mul(reshape13_out1);
-        let add100_out1 = mul90_out1.add(mul91_out1);
+        let mul89_out1 = concat52_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add98_out1 = mul88_out1.add(mul89_out1);
+        let mul90_out1 = squeeze69_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice154_out1 = squeeze69_out1.clone().slice(s![.., .., .., 32..]);
+        let neg44_out1 = slice154_out1.neg();
+        let slice155_out1 = squeeze69_out1.slice(s![.., .., .., 0..32]);
+        let concat53_out1 = burn::tensor::Tensor::cat(
+            [neg44_out1, slice155_out1].into(),
+            3,
+        );
+        let mul91_out1 = concat53_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add99_out1 = mul90_out1.add(mul91_out1);
+        let transpose85_out1 = add98_out1.permute([0, 2, 1, 3]);
+        let transpose86_out1 = add99_out1.permute([0, 2, 1, 3]);
+        let transpose87_out1 = squeeze70_out1.permute([0, 2, 1, 3]);
         let (attention22_out1,) = {
-            let q = add99_out1;
-            let k = add100_out1;
-            let v = squeeze70_out1;
+            let q = transpose85_out1;
+            let k = transpose86_out1;
+            let v = transpose87_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention22_out1 = burn::tensor::module::attention(
@@ -2975,11 +3220,11 @@ impl Submodule12 {
             };
             (attention22_out1,)
         };
-        let transpose44_out1 = attention22_out1.permute([0, 2, 1, 3]);
-        let reshape56_out1 = transpose44_out1.reshape(concat6_out1);
-        let linear87_out1 = self.linear87.forward(reshape56_out1);
-        let add101_out1 = add98_out1.add(linear87_out1);
-        add101_out1
+        let transpose88_out1 = attention22_out1.permute([0, 2, 1, 3]);
+        let reshape55_out1 = transpose88_out1.reshape(concat7_out1);
+        let linear87_out1 = self.linear87.forward(reshape55_out1);
+        let add100_out1 = add97_out1.add(linear87_out1);
+        add100_out1
     }
 }
 #[derive(Module, Debug)]
@@ -3045,62 +3290,70 @@ impl Submodule13 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add101_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add100_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization45_out1 = {
-            let dtype = add101_out1.clone().dtype();
+            let dtype = add100_out1.clone().dtype();
             self.layernormalization45
-                .forward(add101_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add100_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear88_out1 = self.linear88.forward(layernormalization45_out1);
         let gelu22_out1 = burn::tensor::activation::gelu(linear88_out1);
         let linear89_out1 = self.linear89.forward(gelu22_out1);
-        let add102_out1 = add101_out1.add(linear89_out1);
+        let add101_out1 = add100_out1.add(linear89_out1);
         let layernormalization46_out1 = {
-            let dtype = add102_out1.clone().dtype();
+            let dtype = add101_out1.clone().dtype();
             self.layernormalization46
-                .forward(add102_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add101_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear90_out1 = self.linear90.forward(layernormalization46_out1);
-        let reshape57_out1 = linear90_out1.reshape(concat8_out1);
-        let transpose45_out1 = reshape57_out1.permute([2, 0, 3, 1, 4]);
-        let slice158_out1 = transpose45_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze71_out1 = slice158_out1.squeeze_dims::<4>(&[0]);
-        let slice159_out1 = transpose45_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze72_out1 = slice159_out1.squeeze_dims::<4>(&[0]);
-        let slice160_out1 = transpose45_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze73_out1 = slice160_out1.squeeze_dims::<4>(&[0]);
-        let mul92_out1 = squeeze71_out1.clone().mul(reshape12_out1.clone());
-        let slice161_out1 = squeeze71_out1.clone().slice(s![.., .., .., 32..]);
-        let neg45_out1 = slice161_out1.neg();
-        let slice162_out1 = squeeze71_out1.slice(s![.., .., .., 0..32]);
-        let concat53_out1 = burn::tensor::Tensor::cat(
-            [neg45_out1, slice162_out1].into(),
-            3,
-        );
-        let mul93_out1 = concat53_out1.mul(reshape13_out1.clone());
-        let add103_out1 = mul92_out1.add(mul93_out1);
-        let mul94_out1 = squeeze72_out1.clone().mul(reshape12_out1.clone());
-        let slice163_out1 = squeeze72_out1.clone().slice(s![.., .., .., 32..]);
-        let neg46_out1 = slice163_out1.neg();
-        let slice164_out1 = squeeze72_out1.slice(s![.., .., .., 0..32]);
+        let reshape56_out1 = linear90_out1.reshape(concat9_out1);
+        let slice156_out1 = reshape56_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze71_out1 = slice156_out1.squeeze_dims::<4>(&[2]);
+        let slice157_out1 = reshape56_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze72_out1 = slice157_out1.squeeze_dims::<4>(&[2]);
+        let slice158_out1 = reshape56_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze73_out1 = slice158_out1.squeeze_dims::<4>(&[2]);
+        let mul92_out1 = squeeze71_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice159_out1 = squeeze71_out1.clone().slice(s![.., .., .., 32..]);
+        let neg45_out1 = slice159_out1.neg();
+        let slice160_out1 = squeeze71_out1.slice(s![.., .., .., 0..32]);
         let concat54_out1 = burn::tensor::Tensor::cat(
-            [neg46_out1, slice164_out1].into(),
+            [neg45_out1, slice160_out1].into(),
             3,
         );
-        let mul95_out1 = concat54_out1.mul(reshape13_out1.clone());
-        let add104_out1 = mul94_out1.add(mul95_out1);
+        let mul93_out1 = concat54_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add102_out1 = mul92_out1.add(mul93_out1);
+        let mul94_out1 = squeeze72_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice161_out1 = squeeze72_out1.clone().slice(s![.., .., .., 32..]);
+        let neg46_out1 = slice161_out1.neg();
+        let slice162_out1 = squeeze72_out1.slice(s![.., .., .., 0..32]);
+        let concat55_out1 = burn::tensor::Tensor::cat(
+            [neg46_out1, slice162_out1].into(),
+            3,
+        );
+        let mul95_out1 = concat55_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add103_out1 = mul94_out1.add(mul95_out1);
+        let transpose89_out1 = add102_out1.permute([0, 2, 1, 3]);
+        let transpose90_out1 = add103_out1.permute([0, 2, 1, 3]);
+        let transpose91_out1 = squeeze73_out1.permute([0, 2, 1, 3]);
         let (attention23_out1,) = {
-            let q = add103_out1;
-            let k = add104_out1;
-            let v = squeeze73_out1;
+            let q = transpose89_out1;
+            let k = transpose90_out1;
+            let v = transpose91_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention23_out1 = burn::tensor::module::attention(
@@ -3121,59 +3374,66 @@ impl Submodule13 {
             };
             (attention23_out1,)
         };
-        let transpose46_out1 = attention23_out1.permute([0, 2, 1, 3]);
-        let reshape58_out1 = transpose46_out1.reshape(concat6_out1);
-        let linear91_out1 = self.linear91.forward(reshape58_out1);
-        let add105_out1 = add102_out1.add(linear91_out1);
+        let transpose92_out1 = attention23_out1.permute([0, 2, 1, 3]);
+        let reshape57_out1 = transpose92_out1.reshape(concat7_out1);
+        let linear91_out1 = self.linear91.forward(reshape57_out1);
+        let add104_out1 = add101_out1.add(linear91_out1);
         let layernormalization47_out1 = {
-            let dtype = add105_out1.clone().dtype();
+            let dtype = add104_out1.clone().dtype();
             self.layernormalization47
-                .forward(add105_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add104_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear92_out1 = self.linear92.forward(layernormalization47_out1);
         let gelu23_out1 = burn::tensor::activation::gelu(linear92_out1);
         let linear93_out1 = self.linear93.forward(gelu23_out1);
-        let add106_out1 = add105_out1.add(linear93_out1);
+        let add105_out1 = add104_out1.add(linear93_out1);
         let layernormalization48_out1 = {
-            let dtype = add106_out1.clone().dtype();
+            let dtype = add105_out1.clone().dtype();
             self.layernormalization48
-                .forward(add106_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add105_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear94_out1 = self.linear94.forward(layernormalization48_out1);
-        let reshape59_out1 = linear94_out1.reshape(concat8_out1);
-        let transpose47_out1 = reshape59_out1.permute([2, 0, 3, 1, 4]);
-        let slice165_out1 = transpose47_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze74_out1 = slice165_out1.squeeze_dims::<4>(&[0]);
-        let slice166_out1 = transpose47_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze75_out1 = slice166_out1.squeeze_dims::<4>(&[0]);
-        let slice167_out1 = transpose47_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze76_out1 = slice167_out1.squeeze_dims::<4>(&[0]);
-        let mul96_out1 = squeeze74_out1.clone().mul(reshape12_out1.clone());
-        let slice168_out1 = squeeze74_out1.clone().slice(s![.., .., .., 32..]);
-        let neg47_out1 = slice168_out1.neg();
-        let slice169_out1 = squeeze74_out1.slice(s![.., .., .., 0..32]);
-        let concat55_out1 = burn::tensor::Tensor::cat(
-            [neg47_out1, slice169_out1].into(),
-            3,
-        );
-        let mul97_out1 = concat55_out1.mul(reshape13_out1.clone());
-        let add107_out1 = mul96_out1.add(mul97_out1);
-        let mul98_out1 = squeeze75_out1.clone().mul(reshape12_out1);
-        let slice170_out1 = squeeze75_out1.clone().slice(s![.., .., .., 32..]);
-        let neg48_out1 = slice170_out1.neg();
-        let slice171_out1 = squeeze75_out1.slice(s![.., .., .., 0..32]);
+        let reshape58_out1 = linear94_out1.reshape(concat9_out1);
+        let slice163_out1 = reshape58_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze74_out1 = slice163_out1.squeeze_dims::<4>(&[2]);
+        let slice164_out1 = reshape58_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze75_out1 = slice164_out1.squeeze_dims::<4>(&[2]);
+        let slice165_out1 = reshape58_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze76_out1 = slice165_out1.squeeze_dims::<4>(&[2]);
+        let mul96_out1 = squeeze74_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice166_out1 = squeeze74_out1.clone().slice(s![.., .., .., 32..]);
+        let neg47_out1 = slice166_out1.neg();
+        let slice167_out1 = squeeze74_out1.slice(s![.., .., .., 0..32]);
         let concat56_out1 = burn::tensor::Tensor::cat(
-            [neg48_out1, slice171_out1].into(),
+            [neg47_out1, slice167_out1].into(),
             3,
         );
-        let mul99_out1 = concat56_out1.mul(reshape13_out1);
-        let add108_out1 = mul98_out1.add(mul99_out1);
+        let mul97_out1 = concat56_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add106_out1 = mul96_out1.add(mul97_out1);
+        let mul98_out1 = squeeze75_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice168_out1 = squeeze75_out1.clone().slice(s![.., .., .., 32..]);
+        let neg48_out1 = slice168_out1.neg();
+        let slice169_out1 = squeeze75_out1.slice(s![.., .., .., 0..32]);
+        let concat57_out1 = burn::tensor::Tensor::cat(
+            [neg48_out1, slice169_out1].into(),
+            3,
+        );
+        let mul99_out1 = concat57_out1.mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add107_out1 = mul98_out1.add(mul99_out1);
+        let transpose93_out1 = add106_out1.permute([0, 2, 1, 3]);
+        let transpose94_out1 = add107_out1.permute([0, 2, 1, 3]);
+        let transpose95_out1 = squeeze76_out1.permute([0, 2, 1, 3]);
         let (attention24_out1,) = {
-            let q = add107_out1;
-            let k = add108_out1;
-            let v = squeeze76_out1;
+            let q = transpose93_out1;
+            let k = transpose94_out1;
+            let v = transpose95_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention24_out1 = burn::tensor::module::attention(
@@ -3194,11 +3454,11 @@ impl Submodule13 {
             };
             (attention24_out1,)
         };
-        let transpose48_out1 = attention24_out1.permute([0, 2, 1, 3]);
-        let reshape60_out1 = transpose48_out1.reshape(concat6_out1);
-        let linear95_out1 = self.linear95.forward(reshape60_out1);
-        let add109_out1 = add106_out1.add(linear95_out1);
-        add109_out1
+        let transpose96_out1 = attention24_out1.permute([0, 2, 1, 3]);
+        let reshape59_out1 = transpose96_out1.reshape(concat7_out1);
+        let linear95_out1 = self.linear95.forward(reshape59_out1);
+        let add108_out1 = add105_out1.add(linear95_out1);
+        add108_out1
     }
 }
 #[derive(Module, Debug)]
@@ -3264,62 +3524,70 @@ impl Submodule14 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add109_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add108_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization49_out1 = {
-            let dtype = add109_out1.clone().dtype();
+            let dtype = add108_out1.clone().dtype();
             self.layernormalization49
-                .forward(add109_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add108_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear96_out1 = self.linear96.forward(layernormalization49_out1);
         let gelu24_out1 = burn::tensor::activation::gelu(linear96_out1);
         let linear97_out1 = self.linear97.forward(gelu24_out1);
-        let add110_out1 = add109_out1.add(linear97_out1);
+        let add109_out1 = add108_out1.add(linear97_out1);
         let layernormalization50_out1 = {
-            let dtype = add110_out1.clone().dtype();
+            let dtype = add109_out1.clone().dtype();
             self.layernormalization50
-                .forward(add110_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add109_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear98_out1 = self.linear98.forward(layernormalization50_out1);
-        let reshape61_out1 = linear98_out1.reshape(concat8_out1);
-        let transpose49_out1 = reshape61_out1.permute([2, 0, 3, 1, 4]);
-        let slice172_out1 = transpose49_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze77_out1 = slice172_out1.squeeze_dims::<4>(&[0]);
-        let slice173_out1 = transpose49_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze78_out1 = slice173_out1.squeeze_dims::<4>(&[0]);
-        let slice174_out1 = transpose49_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze79_out1 = slice174_out1.squeeze_dims::<4>(&[0]);
-        let mul100_out1 = squeeze77_out1.clone().mul(reshape12_out1.clone());
-        let slice175_out1 = squeeze77_out1.clone().slice(s![.., .., .., 32..]);
-        let neg49_out1 = slice175_out1.neg();
-        let slice176_out1 = squeeze77_out1.slice(s![.., .., .., 0..32]);
-        let concat57_out1 = burn::tensor::Tensor::cat(
-            [neg49_out1, slice176_out1].into(),
-            3,
-        );
-        let mul101_out1 = concat57_out1.mul(reshape13_out1.clone());
-        let add111_out1 = mul100_out1.add(mul101_out1);
-        let mul102_out1 = squeeze78_out1.clone().mul(reshape12_out1.clone());
-        let slice177_out1 = squeeze78_out1.clone().slice(s![.., .., .., 32..]);
-        let neg50_out1 = slice177_out1.neg();
-        let slice178_out1 = squeeze78_out1.slice(s![.., .., .., 0..32]);
+        let reshape60_out1 = linear98_out1.reshape(concat9_out1);
+        let slice170_out1 = reshape60_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze77_out1 = slice170_out1.squeeze_dims::<4>(&[2]);
+        let slice171_out1 = reshape60_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze78_out1 = slice171_out1.squeeze_dims::<4>(&[2]);
+        let slice172_out1 = reshape60_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze79_out1 = slice172_out1.squeeze_dims::<4>(&[2]);
+        let mul100_out1 = squeeze77_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice173_out1 = squeeze77_out1.clone().slice(s![.., .., .., 32..]);
+        let neg49_out1 = slice173_out1.neg();
+        let slice174_out1 = squeeze77_out1.slice(s![.., .., .., 0..32]);
         let concat58_out1 = burn::tensor::Tensor::cat(
-            [neg50_out1, slice178_out1].into(),
+            [neg49_out1, slice174_out1].into(),
             3,
         );
-        let mul103_out1 = concat58_out1.mul(reshape13_out1.clone());
-        let add112_out1 = mul102_out1.add(mul103_out1);
+        let mul101_out1 = concat58_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add110_out1 = mul100_out1.add(mul101_out1);
+        let mul102_out1 = squeeze78_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice175_out1 = squeeze78_out1.clone().slice(s![.., .., .., 32..]);
+        let neg50_out1 = slice175_out1.neg();
+        let slice176_out1 = squeeze78_out1.slice(s![.., .., .., 0..32]);
+        let concat59_out1 = burn::tensor::Tensor::cat(
+            [neg50_out1, slice176_out1].into(),
+            3,
+        );
+        let mul103_out1 = concat59_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add111_out1 = mul102_out1.add(mul103_out1);
+        let transpose97_out1 = add110_out1.permute([0, 2, 1, 3]);
+        let transpose98_out1 = add111_out1.permute([0, 2, 1, 3]);
+        let transpose99_out1 = squeeze79_out1.permute([0, 2, 1, 3]);
         let (attention25_out1,) = {
-            let q = add111_out1;
-            let k = add112_out1;
-            let v = squeeze79_out1;
+            let q = transpose97_out1;
+            let k = transpose98_out1;
+            let v = transpose99_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention25_out1 = burn::tensor::module::attention(
@@ -3340,59 +3608,67 @@ impl Submodule14 {
             };
             (attention25_out1,)
         };
-        let transpose50_out1 = attention25_out1.permute([0, 2, 1, 3]);
-        let reshape62_out1 = transpose50_out1.reshape(concat6_out1);
-        let linear99_out1 = self.linear99.forward(reshape62_out1);
-        let add113_out1 = add110_out1.add(linear99_out1);
+        let transpose100_out1 = attention25_out1.permute([0, 2, 1, 3]);
+        let reshape61_out1 = transpose100_out1.reshape(concat7_out1);
+        let linear99_out1 = self.linear99.forward(reshape61_out1);
+        let add112_out1 = add109_out1.add(linear99_out1);
         let layernormalization51_out1 = {
-            let dtype = add113_out1.clone().dtype();
+            let dtype = add112_out1.clone().dtype();
             self.layernormalization51
-                .forward(add113_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add112_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear100_out1 = self.linear100.forward(layernormalization51_out1);
         let gelu25_out1 = burn::tensor::activation::gelu(linear100_out1);
         let linear101_out1 = self.linear101.forward(gelu25_out1);
-        let add114_out1 = add113_out1.add(linear101_out1);
+        let add113_out1 = add112_out1.add(linear101_out1);
         let layernormalization52_out1 = {
-            let dtype = add114_out1.clone().dtype();
+            let dtype = add113_out1.clone().dtype();
             self.layernormalization52
-                .forward(add114_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add113_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear102_out1 = self.linear102.forward(layernormalization52_out1);
-        let reshape63_out1 = linear102_out1.reshape(concat8_out1);
-        let transpose51_out1 = reshape63_out1.permute([2, 0, 3, 1, 4]);
-        let slice179_out1 = transpose51_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze80_out1 = slice179_out1.squeeze_dims::<4>(&[0]);
-        let slice180_out1 = transpose51_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze81_out1 = slice180_out1.squeeze_dims::<4>(&[0]);
-        let slice181_out1 = transpose51_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze82_out1 = slice181_out1.squeeze_dims::<4>(&[0]);
-        let mul104_out1 = squeeze80_out1.clone().mul(reshape12_out1.clone());
-        let slice182_out1 = squeeze80_out1.clone().slice(s![.., .., .., 32..]);
-        let neg51_out1 = slice182_out1.neg();
-        let slice183_out1 = squeeze80_out1.slice(s![.., .., .., 0..32]);
-        let concat59_out1 = burn::tensor::Tensor::cat(
-            [neg51_out1, slice183_out1].into(),
-            3,
-        );
-        let mul105_out1 = concat59_out1.mul(reshape13_out1.clone());
-        let add115_out1 = mul104_out1.add(mul105_out1);
-        let mul106_out1 = squeeze81_out1.clone().mul(reshape12_out1);
-        let slice184_out1 = squeeze81_out1.clone().slice(s![.., .., .., 32..]);
-        let neg52_out1 = slice184_out1.neg();
-        let slice185_out1 = squeeze81_out1.slice(s![.., .., .., 0..32]);
+        let reshape62_out1 = linear102_out1.reshape(concat9_out1);
+        let slice177_out1 = reshape62_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze80_out1 = slice177_out1.squeeze_dims::<4>(&[2]);
+        let slice178_out1 = reshape62_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze81_out1 = slice178_out1.squeeze_dims::<4>(&[2]);
+        let slice179_out1 = reshape62_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze82_out1 = slice179_out1.squeeze_dims::<4>(&[2]);
+        let mul104_out1 = squeeze80_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice180_out1 = squeeze80_out1.clone().slice(s![.., .., .., 32..]);
+        let neg51_out1 = slice180_out1.neg();
+        let slice181_out1 = squeeze80_out1.slice(s![.., .., .., 0..32]);
         let concat60_out1 = burn::tensor::Tensor::cat(
-            [neg52_out1, slice185_out1].into(),
+            [neg51_out1, slice181_out1].into(),
             3,
         );
-        let mul107_out1 = concat60_out1.mul(reshape13_out1);
-        let add116_out1 = mul106_out1.add(mul107_out1);
+        let mul105_out1 = concat60_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add114_out1 = mul104_out1.add(mul105_out1);
+        let mul106_out1 = squeeze81_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice182_out1 = squeeze81_out1.clone().slice(s![.., .., .., 32..]);
+        let neg52_out1 = slice182_out1.neg();
+        let slice183_out1 = squeeze81_out1.slice(s![.., .., .., 0..32]);
+        let concat61_out1 = burn::tensor::Tensor::cat(
+            [neg52_out1, slice183_out1].into(),
+            3,
+        );
+        let mul107_out1 = concat61_out1
+            .mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add115_out1 = mul106_out1.add(mul107_out1);
+        let transpose101_out1 = add114_out1.permute([0, 2, 1, 3]);
+        let transpose102_out1 = add115_out1.permute([0, 2, 1, 3]);
+        let transpose103_out1 = squeeze82_out1.permute([0, 2, 1, 3]);
         let (attention26_out1,) = {
-            let q = add115_out1;
-            let k = add116_out1;
-            let v = squeeze82_out1;
+            let q = transpose101_out1;
+            let k = transpose102_out1;
+            let v = transpose103_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention26_out1 = burn::tensor::module::attention(
@@ -3413,11 +3689,11 @@ impl Submodule14 {
             };
             (attention26_out1,)
         };
-        let transpose52_out1 = attention26_out1.permute([0, 2, 1, 3]);
-        let reshape64_out1 = transpose52_out1.reshape(concat6_out1);
-        let linear103_out1 = self.linear103.forward(reshape64_out1);
-        let add117_out1 = add114_out1.add(linear103_out1);
-        add117_out1
+        let transpose104_out1 = attention26_out1.permute([0, 2, 1, 3]);
+        let reshape63_out1 = transpose104_out1.reshape(concat7_out1);
+        let linear103_out1 = self.linear103.forward(reshape63_out1);
+        let add116_out1 = add113_out1.add(linear103_out1);
+        add116_out1
     }
 }
 #[derive(Module, Debug)]
@@ -3483,62 +3759,70 @@ impl Submodule15 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add117_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add116_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization53_out1 = {
-            let dtype = add117_out1.clone().dtype();
+            let dtype = add116_out1.clone().dtype();
             self.layernormalization53
-                .forward(add117_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add116_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear104_out1 = self.linear104.forward(layernormalization53_out1);
         let gelu26_out1 = burn::tensor::activation::gelu(linear104_out1);
         let linear105_out1 = self.linear105.forward(gelu26_out1);
-        let add118_out1 = add117_out1.add(linear105_out1);
+        let add117_out1 = add116_out1.add(linear105_out1);
         let layernormalization54_out1 = {
-            let dtype = add118_out1.clone().dtype();
+            let dtype = add117_out1.clone().dtype();
             self.layernormalization54
-                .forward(add118_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add117_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear106_out1 = self.linear106.forward(layernormalization54_out1);
-        let reshape65_out1 = linear106_out1.reshape(concat8_out1);
-        let transpose53_out1 = reshape65_out1.permute([2, 0, 3, 1, 4]);
-        let slice186_out1 = transpose53_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze83_out1 = slice186_out1.squeeze_dims::<4>(&[0]);
-        let slice187_out1 = transpose53_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze84_out1 = slice187_out1.squeeze_dims::<4>(&[0]);
-        let slice188_out1 = transpose53_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze85_out1 = slice188_out1.squeeze_dims::<4>(&[0]);
-        let mul108_out1 = squeeze83_out1.clone().mul(reshape12_out1.clone());
-        let slice189_out1 = squeeze83_out1.clone().slice(s![.., .., .., 32..]);
-        let neg53_out1 = slice189_out1.neg();
-        let slice190_out1 = squeeze83_out1.slice(s![.., .., .., 0..32]);
-        let concat61_out1 = burn::tensor::Tensor::cat(
-            [neg53_out1, slice190_out1].into(),
-            3,
-        );
-        let mul109_out1 = concat61_out1.mul(reshape13_out1.clone());
-        let add119_out1 = mul108_out1.add(mul109_out1);
-        let mul110_out1 = squeeze84_out1.clone().mul(reshape12_out1.clone());
-        let slice191_out1 = squeeze84_out1.clone().slice(s![.., .., .., 32..]);
-        let neg54_out1 = slice191_out1.neg();
-        let slice192_out1 = squeeze84_out1.slice(s![.., .., .., 0..32]);
+        let reshape64_out1 = linear106_out1.reshape(concat9_out1);
+        let slice184_out1 = reshape64_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze83_out1 = slice184_out1.squeeze_dims::<4>(&[2]);
+        let slice185_out1 = reshape64_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze84_out1 = slice185_out1.squeeze_dims::<4>(&[2]);
+        let slice186_out1 = reshape64_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze85_out1 = slice186_out1.squeeze_dims::<4>(&[2]);
+        let mul108_out1 = squeeze83_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice187_out1 = squeeze83_out1.clone().slice(s![.., .., .., 32..]);
+        let neg53_out1 = slice187_out1.neg();
+        let slice188_out1 = squeeze83_out1.slice(s![.., .., .., 0..32]);
         let concat62_out1 = burn::tensor::Tensor::cat(
-            [neg54_out1, slice192_out1].into(),
+            [neg53_out1, slice188_out1].into(),
             3,
         );
-        let mul111_out1 = concat62_out1.mul(reshape13_out1.clone());
-        let add120_out1 = mul110_out1.add(mul111_out1);
+        let mul109_out1 = concat62_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add118_out1 = mul108_out1.add(mul109_out1);
+        let mul110_out1 = squeeze84_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice189_out1 = squeeze84_out1.clone().slice(s![.., .., .., 32..]);
+        let neg54_out1 = slice189_out1.neg();
+        let slice190_out1 = squeeze84_out1.slice(s![.., .., .., 0..32]);
+        let concat63_out1 = burn::tensor::Tensor::cat(
+            [neg54_out1, slice190_out1].into(),
+            3,
+        );
+        let mul111_out1 = concat63_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add119_out1 = mul110_out1.add(mul111_out1);
+        let transpose105_out1 = add118_out1.permute([0, 2, 1, 3]);
+        let transpose106_out1 = add119_out1.permute([0, 2, 1, 3]);
+        let transpose107_out1 = squeeze85_out1.permute([0, 2, 1, 3]);
         let (attention27_out1,) = {
-            let q = add119_out1;
-            let k = add120_out1;
-            let v = squeeze85_out1;
+            let q = transpose105_out1;
+            let k = transpose106_out1;
+            let v = transpose107_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention27_out1 = burn::tensor::module::attention(
@@ -3559,59 +3843,67 @@ impl Submodule15 {
             };
             (attention27_out1,)
         };
-        let transpose54_out1 = attention27_out1.permute([0, 2, 1, 3]);
-        let reshape66_out1 = transpose54_out1.reshape(concat6_out1);
-        let linear107_out1 = self.linear107.forward(reshape66_out1);
-        let add121_out1 = add118_out1.add(linear107_out1);
+        let transpose108_out1 = attention27_out1.permute([0, 2, 1, 3]);
+        let reshape65_out1 = transpose108_out1.reshape(concat7_out1);
+        let linear107_out1 = self.linear107.forward(reshape65_out1);
+        let add120_out1 = add117_out1.add(linear107_out1);
         let layernormalization55_out1 = {
-            let dtype = add121_out1.clone().dtype();
+            let dtype = add120_out1.clone().dtype();
             self.layernormalization55
-                .forward(add121_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add120_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear108_out1 = self.linear108.forward(layernormalization55_out1);
         let gelu27_out1 = burn::tensor::activation::gelu(linear108_out1);
         let linear109_out1 = self.linear109.forward(gelu27_out1);
-        let add122_out1 = add121_out1.add(linear109_out1);
+        let add121_out1 = add120_out1.add(linear109_out1);
         let layernormalization56_out1 = {
-            let dtype = add122_out1.clone().dtype();
+            let dtype = add121_out1.clone().dtype();
             self.layernormalization56
-                .forward(add122_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add121_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear110_out1 = self.linear110.forward(layernormalization56_out1);
-        let reshape67_out1 = linear110_out1.reshape(concat8_out1);
-        let transpose55_out1 = reshape67_out1.permute([2, 0, 3, 1, 4]);
-        let slice193_out1 = transpose55_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze86_out1 = slice193_out1.squeeze_dims::<4>(&[0]);
-        let slice194_out1 = transpose55_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze87_out1 = slice194_out1.squeeze_dims::<4>(&[0]);
-        let slice195_out1 = transpose55_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze88_out1 = slice195_out1.squeeze_dims::<4>(&[0]);
-        let mul112_out1 = squeeze86_out1.clone().mul(reshape12_out1.clone());
-        let slice196_out1 = squeeze86_out1.clone().slice(s![.., .., .., 32..]);
-        let neg55_out1 = slice196_out1.neg();
-        let slice197_out1 = squeeze86_out1.slice(s![.., .., .., 0..32]);
-        let concat63_out1 = burn::tensor::Tensor::cat(
-            [neg55_out1, slice197_out1].into(),
-            3,
-        );
-        let mul113_out1 = concat63_out1.mul(reshape13_out1.clone());
-        let add123_out1 = mul112_out1.add(mul113_out1);
-        let mul114_out1 = squeeze87_out1.clone().mul(reshape12_out1);
-        let slice198_out1 = squeeze87_out1.clone().slice(s![.., .., .., 32..]);
-        let neg56_out1 = slice198_out1.neg();
-        let slice199_out1 = squeeze87_out1.slice(s![.., .., .., 0..32]);
+        let reshape66_out1 = linear110_out1.reshape(concat9_out1);
+        let slice191_out1 = reshape66_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze86_out1 = slice191_out1.squeeze_dims::<4>(&[2]);
+        let slice192_out1 = reshape66_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze87_out1 = slice192_out1.squeeze_dims::<4>(&[2]);
+        let slice193_out1 = reshape66_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze88_out1 = slice193_out1.squeeze_dims::<4>(&[2]);
+        let mul112_out1 = squeeze86_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice194_out1 = squeeze86_out1.clone().slice(s![.., .., .., 32..]);
+        let neg55_out1 = slice194_out1.neg();
+        let slice195_out1 = squeeze86_out1.slice(s![.., .., .., 0..32]);
         let concat64_out1 = burn::tensor::Tensor::cat(
-            [neg56_out1, slice199_out1].into(),
+            [neg55_out1, slice195_out1].into(),
             3,
         );
-        let mul115_out1 = concat64_out1.mul(reshape13_out1);
-        let add124_out1 = mul114_out1.add(mul115_out1);
+        let mul113_out1 = concat64_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add122_out1 = mul112_out1.add(mul113_out1);
+        let mul114_out1 = squeeze87_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice196_out1 = squeeze87_out1.clone().slice(s![.., .., .., 32..]);
+        let neg56_out1 = slice196_out1.neg();
+        let slice197_out1 = squeeze87_out1.slice(s![.., .., .., 0..32]);
+        let concat65_out1 = burn::tensor::Tensor::cat(
+            [neg56_out1, slice197_out1].into(),
+            3,
+        );
+        let mul115_out1 = concat65_out1
+            .mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add123_out1 = mul114_out1.add(mul115_out1);
+        let transpose109_out1 = add122_out1.permute([0, 2, 1, 3]);
+        let transpose110_out1 = add123_out1.permute([0, 2, 1, 3]);
+        let transpose111_out1 = squeeze88_out1.permute([0, 2, 1, 3]);
         let (attention28_out1,) = {
-            let q = add123_out1;
-            let k = add124_out1;
-            let v = squeeze88_out1;
+            let q = transpose109_out1;
+            let k = transpose110_out1;
+            let v = transpose111_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention28_out1 = burn::tensor::module::attention(
@@ -3632,11 +3924,11 @@ impl Submodule15 {
             };
             (attention28_out1,)
         };
-        let transpose56_out1 = attention28_out1.permute([0, 2, 1, 3]);
-        let reshape68_out1 = transpose56_out1.reshape(concat6_out1);
-        let linear111_out1 = self.linear111.forward(reshape68_out1);
-        let add125_out1 = add122_out1.add(linear111_out1);
-        add125_out1
+        let transpose112_out1 = attention28_out1.permute([0, 2, 1, 3]);
+        let reshape67_out1 = transpose112_out1.reshape(concat7_out1);
+        let linear111_out1 = self.linear111.forward(reshape67_out1);
+        let add124_out1 = add121_out1.add(linear111_out1);
+        add124_out1
     }
 }
 #[derive(Module, Debug)]
@@ -3702,62 +3994,70 @@ impl Submodule16 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add125_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add124_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
+        concat7_out1: [i64; 3],
     ) -> Tensor<3> {
         let layernormalization57_out1 = {
-            let dtype = add125_out1.clone().dtype();
+            let dtype = add124_out1.clone().dtype();
             self.layernormalization57
-                .forward(add125_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add124_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear112_out1 = self.linear112.forward(layernormalization57_out1);
         let gelu28_out1 = burn::tensor::activation::gelu(linear112_out1);
         let linear113_out1 = self.linear113.forward(gelu28_out1);
-        let add126_out1 = add125_out1.add(linear113_out1);
+        let add125_out1 = add124_out1.add(linear113_out1);
         let layernormalization58_out1 = {
-            let dtype = add126_out1.clone().dtype();
+            let dtype = add125_out1.clone().dtype();
             self.layernormalization58
-                .forward(add126_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add125_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear114_out1 = self.linear114.forward(layernormalization58_out1);
-        let reshape69_out1 = linear114_out1.reshape(concat8_out1);
-        let transpose57_out1 = reshape69_out1.permute([2, 0, 3, 1, 4]);
-        let slice200_out1 = transpose57_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze89_out1 = slice200_out1.squeeze_dims::<4>(&[0]);
-        let slice201_out1 = transpose57_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze90_out1 = slice201_out1.squeeze_dims::<4>(&[0]);
-        let slice202_out1 = transpose57_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze91_out1 = slice202_out1.squeeze_dims::<4>(&[0]);
-        let mul116_out1 = squeeze89_out1.clone().mul(reshape12_out1.clone());
-        let slice203_out1 = squeeze89_out1.clone().slice(s![.., .., .., 32..]);
-        let neg57_out1 = slice203_out1.neg();
-        let slice204_out1 = squeeze89_out1.slice(s![.., .., .., 0..32]);
-        let concat65_out1 = burn::tensor::Tensor::cat(
-            [neg57_out1, slice204_out1].into(),
-            3,
-        );
-        let mul117_out1 = concat65_out1.mul(reshape13_out1.clone());
-        let add127_out1 = mul116_out1.add(mul117_out1);
-        let mul118_out1 = squeeze90_out1.clone().mul(reshape12_out1.clone());
-        let slice205_out1 = squeeze90_out1.clone().slice(s![.., .., .., 32..]);
-        let neg58_out1 = slice205_out1.neg();
-        let slice206_out1 = squeeze90_out1.slice(s![.., .., .., 0..32]);
+        let reshape68_out1 = linear114_out1.reshape(concat9_out1);
+        let slice198_out1 = reshape68_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze89_out1 = slice198_out1.squeeze_dims::<4>(&[2]);
+        let slice199_out1 = reshape68_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze90_out1 = slice199_out1.squeeze_dims::<4>(&[2]);
+        let slice200_out1 = reshape68_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze91_out1 = slice200_out1.squeeze_dims::<4>(&[2]);
+        let mul116_out1 = squeeze89_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice201_out1 = squeeze89_out1.clone().slice(s![.., .., .., 32..]);
+        let neg57_out1 = slice201_out1.neg();
+        let slice202_out1 = squeeze89_out1.slice(s![.., .., .., 0..32]);
         let concat66_out1 = burn::tensor::Tensor::cat(
-            [neg58_out1, slice206_out1].into(),
+            [neg57_out1, slice202_out1].into(),
             3,
         );
-        let mul119_out1 = concat66_out1.mul(reshape13_out1.clone());
-        let add128_out1 = mul118_out1.add(mul119_out1);
+        let mul117_out1 = concat66_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add126_out1 = mul116_out1.add(mul117_out1);
+        let mul118_out1 = squeeze90_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice203_out1 = squeeze90_out1.clone().slice(s![.., .., .., 32..]);
+        let neg58_out1 = slice203_out1.neg();
+        let slice204_out1 = squeeze90_out1.slice(s![.., .., .., 0..32]);
+        let concat67_out1 = burn::tensor::Tensor::cat(
+            [neg58_out1, slice204_out1].into(),
+            3,
+        );
+        let mul119_out1 = concat67_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add127_out1 = mul118_out1.add(mul119_out1);
+        let transpose113_out1 = add126_out1.permute([0, 2, 1, 3]);
+        let transpose114_out1 = add127_out1.permute([0, 2, 1, 3]);
+        let transpose115_out1 = squeeze91_out1.permute([0, 2, 1, 3]);
         let (attention29_out1,) = {
-            let q = add127_out1;
-            let k = add128_out1;
-            let v = squeeze91_out1;
+            let q = transpose113_out1;
+            let k = transpose114_out1;
+            let v = transpose115_out1;
             let hide = expand5_out1.clone().bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention29_out1 = burn::tensor::module::attention(
@@ -3778,59 +4078,67 @@ impl Submodule16 {
             };
             (attention29_out1,)
         };
-        let transpose58_out1 = attention29_out1.permute([0, 2, 1, 3]);
-        let reshape70_out1 = transpose58_out1.reshape(concat6_out1);
-        let linear115_out1 = self.linear115.forward(reshape70_out1);
-        let add129_out1 = add126_out1.add(linear115_out1);
+        let transpose116_out1 = attention29_out1.permute([0, 2, 1, 3]);
+        let reshape69_out1 = transpose116_out1.reshape(concat7_out1);
+        let linear115_out1 = self.linear115.forward(reshape69_out1);
+        let add128_out1 = add125_out1.add(linear115_out1);
         let layernormalization59_out1 = {
-            let dtype = add129_out1.clone().dtype();
+            let dtype = add128_out1.clone().dtype();
             self.layernormalization59
-                .forward(add129_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add128_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear116_out1 = self.linear116.forward(layernormalization59_out1);
         let gelu29_out1 = burn::tensor::activation::gelu(linear116_out1);
         let linear117_out1 = self.linear117.forward(gelu29_out1);
-        let add130_out1 = add129_out1.add(linear117_out1);
+        let add129_out1 = add128_out1.add(linear117_out1);
         let layernormalization60_out1 = {
-            let dtype = add130_out1.clone().dtype();
+            let dtype = add129_out1.clone().dtype();
             self.layernormalization60
-                .forward(add130_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add129_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear118_out1 = self.linear118.forward(layernormalization60_out1);
-        let reshape71_out1 = linear118_out1.reshape(concat8_out1);
-        let transpose59_out1 = reshape71_out1.permute([2, 0, 3, 1, 4]);
-        let slice207_out1 = transpose59_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze92_out1 = slice207_out1.squeeze_dims::<4>(&[0]);
-        let slice208_out1 = transpose59_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze93_out1 = slice208_out1.squeeze_dims::<4>(&[0]);
-        let slice209_out1 = transpose59_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze94_out1 = slice209_out1.squeeze_dims::<4>(&[0]);
-        let mul120_out1 = squeeze92_out1.clone().mul(reshape12_out1.clone());
-        let slice210_out1 = squeeze92_out1.clone().slice(s![.., .., .., 32..]);
-        let neg59_out1 = slice210_out1.neg();
-        let slice211_out1 = squeeze92_out1.slice(s![.., .., .., 0..32]);
-        let concat67_out1 = burn::tensor::Tensor::cat(
-            [neg59_out1, slice211_out1].into(),
-            3,
-        );
-        let mul121_out1 = concat67_out1.mul(reshape13_out1.clone());
-        let add131_out1 = mul120_out1.add(mul121_out1);
-        let mul122_out1 = squeeze93_out1.clone().mul(reshape12_out1);
-        let slice212_out1 = squeeze93_out1.clone().slice(s![.., .., .., 32..]);
-        let neg60_out1 = slice212_out1.neg();
-        let slice213_out1 = squeeze93_out1.slice(s![.., .., .., 0..32]);
+        let reshape70_out1 = linear118_out1.reshape(concat9_out1);
+        let slice205_out1 = reshape70_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze92_out1 = slice205_out1.squeeze_dims::<4>(&[2]);
+        let slice206_out1 = reshape70_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze93_out1 = slice206_out1.squeeze_dims::<4>(&[2]);
+        let slice207_out1 = reshape70_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze94_out1 = slice207_out1.squeeze_dims::<4>(&[2]);
+        let mul120_out1 = squeeze92_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice208_out1 = squeeze92_out1.clone().slice(s![.., .., .., 32..]);
+        let neg59_out1 = slice208_out1.neg();
+        let slice209_out1 = squeeze92_out1.slice(s![.., .., .., 0..32]);
         let concat68_out1 = burn::tensor::Tensor::cat(
-            [neg60_out1, slice213_out1].into(),
+            [neg59_out1, slice209_out1].into(),
             3,
         );
-        let mul123_out1 = concat68_out1.mul(reshape13_out1);
-        let add132_out1 = mul122_out1.add(mul123_out1);
+        let mul121_out1 = concat68_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add130_out1 = mul120_out1.add(mul121_out1);
+        let mul122_out1 = squeeze93_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice210_out1 = squeeze93_out1.clone().slice(s![.., .., .., 32..]);
+        let neg60_out1 = slice210_out1.neg();
+        let slice211_out1 = squeeze93_out1.slice(s![.., .., .., 0..32]);
+        let concat69_out1 = burn::tensor::Tensor::cat(
+            [neg60_out1, slice211_out1].into(),
+            3,
+        );
+        let mul123_out1 = concat69_out1
+            .mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add131_out1 = mul122_out1.add(mul123_out1);
+        let transpose117_out1 = add130_out1.permute([0, 2, 1, 3]);
+        let transpose118_out1 = add131_out1.permute([0, 2, 1, 3]);
+        let transpose119_out1 = squeeze94_out1.permute([0, 2, 1, 3]);
         let (attention30_out1,) = {
-            let q = add131_out1;
-            let k = add132_out1;
-            let v = squeeze94_out1;
+            let q = transpose117_out1;
+            let k = transpose118_out1;
+            let v = transpose119_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention30_out1 = burn::tensor::module::attention(
@@ -3851,11 +4159,11 @@ impl Submodule16 {
             };
             (attention30_out1,)
         };
-        let transpose60_out1 = attention30_out1.permute([0, 2, 1, 3]);
-        let reshape72_out1 = transpose60_out1.reshape(concat6_out1);
-        let linear119_out1 = self.linear119.forward(reshape72_out1);
-        let add133_out1 = add130_out1.add(linear119_out1);
-        add133_out1
+        let transpose120_out1 = attention30_out1.permute([0, 2, 1, 3]);
+        let reshape71_out1 = transpose120_out1.reshape(concat7_out1);
+        let linear119_out1 = self.linear119.forward(reshape71_out1);
+        let add132_out1 = add129_out1.add(linear119_out1);
+        add132_out1
     }
 }
 #[derive(Module, Debug)]
@@ -3941,70 +4249,77 @@ impl Submodule17 {
     #[allow(clippy::let_and_return, clippy::approx_constant)]
     pub fn forward(
         &self,
-        add133_out1: Tensor<3>,
-        concat8_out1: [i64; 5],
-        reshape12_out1: Tensor<4>,
-        reshape13_out1: Tensor<4>,
+        add132_out1: Tensor<3>,
+        concat9_out1: [i64; 5],
+        unsqueeze23_out1: Tensor<3>,
+        unsqueeze24_out1: Tensor<3>,
         expand5_out1: Tensor<4, Bool>,
-        concat6_out1: [i64; 3],
-        constant374_out1: [i64; 1],
-        unsqueeze20_out1: [i64; 1],
+        concat7_out1: [i64; 3],
+        shape5_out1: [i64; 1],
+        unsqueeze21_out1: [i64; 1],
         range5_out1: Tensor<1, Int>,
         reducesum1_out1: Tensor<1, Int>,
-        shape3_out1: [i64; 1],
-        constant375_out1: [i64; 1],
-        add4_out1: i64,
+        constant374_out1: [i64; 1],
+        add3_out1: i64,
         constant369_out1: i64,
     ) -> (Tensor<3>, Tensor<3>) {
         let layernormalization61_out1 = {
-            let dtype = add133_out1.clone().dtype();
+            let dtype = add132_out1.clone().dtype();
             self.layernormalization61
-                .forward(add133_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add132_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear120_out1 = self.linear120.forward(layernormalization61_out1);
         let gelu30_out1 = burn::tensor::activation::gelu(linear120_out1);
         let linear121_out1 = self.linear121.forward(gelu30_out1);
-        let add134_out1 = add133_out1.add(linear121_out1);
+        let add133_out1 = add132_out1.add(linear121_out1);
         let layernormalization62_out1 = {
-            let dtype = add134_out1.clone().dtype();
+            let dtype = add133_out1.clone().dtype();
             self.layernormalization62
-                .forward(add134_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add133_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear122_out1 = self.linear122.forward(layernormalization62_out1);
-        let reshape73_out1 = linear122_out1.reshape(concat8_out1);
-        let transpose61_out1 = reshape73_out1.permute([2, 0, 3, 1, 4]);
-        let slice214_out1 = transpose61_out1.clone().slice(s![0..1, .., .., .., ..]);
-        let squeeze95_out1 = slice214_out1.squeeze_dims::<4>(&[0]);
-        let slice215_out1 = transpose61_out1.clone().slice(s![1..2, .., .., .., ..]);
-        let squeeze96_out1 = slice215_out1.squeeze_dims::<4>(&[0]);
-        let slice216_out1 = transpose61_out1.slice(s![2..3, .., .., .., ..]);
-        let squeeze97_out1 = slice216_out1.squeeze_dims::<4>(&[0]);
-        let mul124_out1 = squeeze95_out1.clone().mul(reshape12_out1.clone());
-        let slice217_out1 = squeeze95_out1.clone().slice(s![.., .., .., 32..]);
-        let neg61_out1 = slice217_out1.neg();
-        let slice218_out1 = squeeze95_out1.slice(s![.., .., .., 0..32]);
-        let concat69_out1 = burn::tensor::Tensor::cat(
-            [neg61_out1, slice218_out1].into(),
-            3,
-        );
-        let mul125_out1 = concat69_out1.mul(reshape13_out1.clone());
-        let add135_out1 = mul124_out1.add(mul125_out1);
-        let mul126_out1 = squeeze96_out1.clone().mul(reshape12_out1);
-        let slice219_out1 = squeeze96_out1.clone().slice(s![.., .., .., 32..]);
-        let neg62_out1 = slice219_out1.neg();
-        let slice220_out1 = squeeze96_out1.slice(s![.., .., .., 0..32]);
+        let reshape72_out1 = linear122_out1.reshape(concat9_out1);
+        let slice212_out1 = reshape72_out1.clone().slice(s![.., .., 0..1, .., ..]);
+        let squeeze95_out1 = slice212_out1.squeeze_dims::<4>(&[2]);
+        let slice213_out1 = reshape72_out1.clone().slice(s![.., .., 1..2, .., ..]);
+        let squeeze96_out1 = slice213_out1.squeeze_dims::<4>(&[2]);
+        let slice214_out1 = reshape72_out1.slice(s![.., .., 2..3, .., ..]);
+        let squeeze97_out1 = slice214_out1.squeeze_dims::<4>(&[2]);
+        let mul124_out1 = squeeze95_out1
+            .clone()
+            .mul((unsqueeze23_out1.clone()).unsqueeze_dims(&[0isize]));
+        let slice215_out1 = squeeze95_out1.clone().slice(s![.., .., .., 32..]);
+        let neg61_out1 = slice215_out1.neg();
+        let slice216_out1 = squeeze95_out1.slice(s![.., .., .., 0..32]);
         let concat70_out1 = burn::tensor::Tensor::cat(
-            [neg62_out1, slice220_out1].into(),
+            [neg61_out1, slice216_out1].into(),
             3,
         );
-        let mul127_out1 = concat70_out1.mul(reshape13_out1);
-        let add136_out1 = mul126_out1.add(mul127_out1);
+        let mul125_out1 = concat70_out1
+            .mul((unsqueeze24_out1.clone()).unsqueeze_dims(&[0isize]));
+        let add134_out1 = mul124_out1.add(mul125_out1);
+        let mul126_out1 = squeeze96_out1
+            .clone()
+            .mul((unsqueeze23_out1).unsqueeze_dims(&[0isize]));
+        let slice217_out1 = squeeze96_out1.clone().slice(s![.., .., .., 32..]);
+        let neg62_out1 = slice217_out1.neg();
+        let slice218_out1 = squeeze96_out1.slice(s![.., .., .., 0..32]);
+        let concat71_out1 = burn::tensor::Tensor::cat(
+            [neg62_out1, slice218_out1].into(),
+            3,
+        );
+        let mul127_out1 = concat71_out1
+            .mul((unsqueeze24_out1).unsqueeze_dims(&[0isize]));
+        let add135_out1 = mul126_out1.add(mul127_out1);
+        let transpose121_out1 = add134_out1.permute([0, 2, 1, 3]);
+        let transpose122_out1 = add135_out1.permute([0, 2, 1, 3]);
+        let transpose123_out1 = squeeze97_out1.permute([0, 2, 1, 3]);
         let (attention31_out1,) = {
-            let q = add135_out1;
-            let k = add136_out1;
-            let v = squeeze97_out1;
+            let q = transpose121_out1;
+            let k = transpose122_out1;
+            let v = transpose123_out1;
             let hide = expand5_out1.bool_not();
             let hidden_rows = hide.clone().all_dim(3);
             let attention31_out1 = burn::tensor::module::attention(
@@ -4025,33 +4340,33 @@ impl Submodule17 {
             };
             (attention31_out1,)
         };
-        let transpose62_out1 = attention31_out1.permute([0, 2, 1, 3]);
-        let reshape74_out1 = transpose62_out1.reshape(concat6_out1);
-        let linear123_out1 = self.linear123.forward(reshape74_out1);
-        let add137_out1 = add134_out1.add(linear123_out1);
+        let transpose124_out1 = attention31_out1.permute([0, 2, 1, 3]);
+        let reshape73_out1 = transpose124_out1.reshape(concat7_out1);
+        let linear123_out1 = self.linear123.forward(reshape73_out1);
+        let add136_out1 = add133_out1.add(linear123_out1);
         let layernormalization63_out1 = {
-            let dtype = add137_out1.clone().dtype();
+            let dtype = add136_out1.clone().dtype();
             self.layernormalization63
-                .forward(add137_out1.clone().cast(burn::tensor::DType::F32))
+                .forward(add136_out1.clone().cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear124_out1 = self.linear124.forward(layernormalization63_out1);
         let gelu31_out1 = burn::tensor::activation::gelu(linear124_out1);
         let linear125_out1 = self.linear125.forward(gelu31_out1);
-        let add138_out1 = add137_out1.add(linear125_out1);
+        let add137_out1 = add136_out1.add(linear125_out1);
         let layernormalization64_out1 = {
-            let dtype = add138_out1.dtype();
+            let dtype = add137_out1.dtype();
             self.layernormalization64
-                .forward(add138_out1.cast(burn::tensor::DType::F32))
+                .forward(add137_out1.cast(burn::tensor::DType::F32))
                 .cast(dtype)
         };
         let linear126_out1 = self.linear126.forward(layernormalization64_out1);
-        let concat71_out1: [i64; 2usize] = [&constant374_out1[..], &unsqueeze20_out1[..]]
+        let concat72_out1: [i64; 2usize] = [&shape5_out1[..], &unsqueeze21_out1[..]]
             .concat()
             .try_into()
             .unwrap();
         let expand6_out1 = {
-            let onnx_shape: [i64; 2usize] = concat71_out1;
+            let onnx_shape: [i64; 2usize] = concat72_out1;
             let input_dims = range5_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
@@ -4063,37 +4378,39 @@ impl Submodule17 {
             }
             range5_out1.expand(shape)
         };
-        let unsqueeze22_out1: Tensor<2, Int> = reducesum1_out1.unsqueeze_dims::<2>(&[1]);
-        let less6_out1 = expand6_out1.lower(unsqueeze22_out1);
-        let transpose63_out1 = linear126_out1.permute([0, 2, 1]);
-        let conv1d1_out1 = self.conv1d1.forward(transpose63_out1);
-        let transpose64_out1 = conv1d1_out1.permute([0, 2, 1]);
-        let constant379_out1: [i64; 1] = [192i64];
-        let concat72_out1: [i64; 4usize] = [
-            &shape3_out1[..],
-            &unsqueeze20_out1[..],
-            &constant375_out1[..],
-            &constant379_out1[..],
+        let unsqueeze25_out1: Tensor<2, Int> = reducesum1_out1.unsqueeze_dims::<2>(&[1]);
+        let less6_out1 = expand6_out1.lower(unsqueeze25_out1);
+        let transpose125_out1 = linear126_out1.permute([0, 2, 1]);
+        let conv1d1_out1 = self.conv1d1.forward(transpose125_out1);
+        let transpose126_out1 = conv1d1_out1.permute([0, 2, 1]);
+        let constant377_out1: [i64; 1] = [192i64];
+        let concat73_out1: [i64; 4usize] = [
+            &shape5_out1[..],
+            &unsqueeze21_out1[..],
+            &constant374_out1[..],
+            &constant377_out1[..],
         ]
             .concat()
             .try_into()
             .unwrap();
-        let reshape75_out1 = transpose64_out1.reshape(concat72_out1);
-        let mul128_out1 = add4_out1 * constant369_out1;
-        let unsqueeze23_out1 = [mul128_out1 as i64];
-        let concat73_out1: [i64; 3usize] = [
-            &shape3_out1[..],
-            &unsqueeze23_out1[..],
-            &constant379_out1[..],
+        let reshape74_out1 = transpose126_out1.reshape(concat73_out1);
+        let mul128_out1 = add3_out1 * constant369_out1;
+        let unsqueeze26_out1 = [mul128_out1 as i64];
+        let concat74_out1: [i64; 3usize] = [
+            &shape5_out1[..],
+            &unsqueeze26_out1[..],
+            &constant377_out1[..],
         ]
             .concat()
             .try_into()
             .unwrap();
-        let reshape76_out1 = reshape75_out1.reshape(concat73_out1);
-        let unsqueeze24_out1: Tensor<3, Bool> = less6_out1.unsqueeze_dims::<3>(&[2]);
+        let reshape75_out1 = reshape74_out1.reshape(concat74_out1);
+        let unsqueeze27_out1: Tensor<3, Bool> = less6_out1
+            .clone()
+            .unsqueeze_dims::<3>(&[2]);
         let expand7_out1 = {
             let onnx_shape: [i64; 3usize] = [1, 1, 8];
-            let input_dims = unsqueeze24_out1.dims();
+            let input_dims = unsqueeze27_out1.dims();
             let mut shape = onnx_shape;
             #[allow(clippy::needless_range_loop)]
             for i in 0..3usize {
@@ -4102,22 +4419,35 @@ impl Submodule17 {
                     shape[dim_offset] = input_dims[i] as i64;
                 }
             }
-            unsqueeze24_out1.expand(shape)
+            unsqueeze27_out1.expand(shape)
         };
-        let reshape77_out1 = expand7_out1.reshape([1, -1]);
-        let relu1_out1 = burn::tensor::activation::relu(reshape76_out1);
+        let shape8_out1: [i64; 1] = {
+            let axes = &less6_out1.dims()[0..1];
+            let mut output = [0i64; 1];
+            for i in 0..1 {
+                output[i] = axes[i] as i64;
+            }
+            output
+        };
+        let constant233_out1: [i64; 1] = [-1i64];
+        let concat75_out1: [i64; 2usize] = [&shape8_out1[..], &constant233_out1[..]]
+            .concat()
+            .try_into()
+            .unwrap();
+        let reshape76_out1 = expand7_out1.reshape(concat75_out1);
+        let relu1_out1 = burn::tensor::activation::relu(reshape75_out1);
         let linear127_out1 = self.linear127.forward(relu1_out1);
         let relu2_out1 = burn::tensor::activation::relu(linear127_out1);
         let linear128_out1 = self.linear128.forward(relu2_out1);
         let sigmoid1_out1 = burn::tensor::activation::sigmoid(linear128_out1);
-        let unsqueeze25_out1: Tensor<3, Bool> = reshape77_out1
+        let unsqueeze28_out1: Tensor<3, Bool> = reshape76_out1
             .unsqueeze_dims::<3>(&[-1]);
-        let cast3_out1 = unsqueeze25_out1.float().cast(burn::tensor::DType::F32);
+        let cast3_out1 = unsqueeze28_out1.float().cast(burn::tensor::DType::F32);
         let mul129_out1 = sigmoid1_out1.mul(cast3_out1);
-        let transpose65_out1 = mul129_out1.clone().permute([0, 2, 1]);
-        let averagepool1d1_out1 = self.averagepool1d1.forward(transpose65_out1);
-        let transpose66_out1 = averagepool1d1_out1.permute([0, 2, 1]);
-        (transpose66_out1, mul129_out1)
+        let transpose127_out1 = mul129_out1.clone().permute([0, 2, 1]);
+        let averagepool1d1_out1 = self.averagepool1d1.forward(transpose127_out1);
+        let transpose128_out1 = averagepool1d1_out1.permute([0, 2, 1]);
+        (transpose128_out1, mul129_out1)
     }
 }
 
@@ -4201,204 +4531,202 @@ impl Model {
         fifo_lengths: Tensor<1, Int>,
     ) -> (Tensor<3>, Tensor<3>, Tensor<3>, Tensor<1, Int>) {
         let (
-            add4_out1,
-            shape3_out1,
-            constant373_out1,
+            add3_out1,
+            shape5_out1,
+            constant372_out1,
             slice1_out1,
             range1_out1,
             reducesum1_out1,
             constant369_out1,
             linear1_out1,
-            sub2_out1,
+            sub3_out1,
         ) = self
             .submodule1
             .forward(
                 chunk,
                 spkcache,
                 fifo,
+                fifo_lengths,
                 chunk_lengths,
                 spkcache_lengths,
-                fifo_lengths,
             );
         let (
-            add21_out1,
-            concat8_out1,
-            reshape12_out1,
-            reshape13_out1,
+            add20_out1,
+            concat9_out1,
+            unsqueeze23_out1,
+            unsqueeze24_out1,
             expand5_out1,
-            concat6_out1,
-            constant374_out1,
-            unsqueeze20_out1,
+            concat7_out1,
+            unsqueeze21_out1,
             range5_out1,
-            constant375_out1,
+            constant374_out1,
         ) = self
             .submodule2
             .forward(
-                add4_out1.clone(),
-                shape3_out1.clone(),
-                constant373_out1,
+                add3_out1.clone(),
+                shape5_out1.clone(),
+                constant372_out1,
                 slice1_out1,
                 range1_out1,
                 reducesum1_out1.clone(),
             );
-        let add29_out1 = self
+        let add28_out1 = self
             .submodule3
             .forward(
-                add21_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add20_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add37_out1 = self
+        let add36_out1 = self
             .submodule4
             .forward(
-                add29_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add28_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add45_out1 = self
+        let add44_out1 = self
             .submodule5
             .forward(
-                add37_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add36_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add53_out1 = self
+        let add52_out1 = self
             .submodule6
             .forward(
-                add45_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add44_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add61_out1 = self
+        let add60_out1 = self
             .submodule7
             .forward(
-                add53_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add52_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add69_out1 = self
+        let add68_out1 = self
             .submodule8
             .forward(
-                add61_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add60_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add77_out1 = self
+        let add76_out1 = self
             .submodule9
             .forward(
-                add69_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add68_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add85_out1 = self
+        let add84_out1 = self
             .submodule10
             .forward(
-                add77_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add76_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add93_out1 = self
+        let add92_out1 = self
             .submodule11
             .forward(
-                add85_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add84_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add101_out1 = self
+        let add100_out1 = self
             .submodule12
             .forward(
-                add93_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add92_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add109_out1 = self
+        let add108_out1 = self
             .submodule13
             .forward(
-                add101_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add100_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add117_out1 = self
+        let add116_out1 = self
             .submodule14
             .forward(
-                add109_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add108_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add125_out1 = self
+        let add124_out1 = self
             .submodule15
             .forward(
-                add117_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add116_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let add133_out1 = self
+        let add132_out1 = self
             .submodule16
             .forward(
-                add125_out1,
-                concat8_out1.clone(),
-                reshape12_out1.clone(),
-                reshape13_out1.clone(),
+                add124_out1,
+                concat9_out1.clone(),
+                unsqueeze23_out1.clone(),
+                unsqueeze24_out1.clone(),
                 expand5_out1.clone(),
-                concat6_out1.clone(),
+                concat7_out1.clone(),
             );
-        let (transpose66_out1, mul129_out1) = self
+        let (transpose128_out1, mul129_out1) = self
             .submodule17
             .forward(
-                add133_out1,
-                concat8_out1,
-                reshape12_out1,
-                reshape13_out1,
+                add132_out1,
+                concat9_out1,
+                unsqueeze23_out1,
+                unsqueeze24_out1,
                 expand5_out1,
-                concat6_out1,
-                constant374_out1,
-                unsqueeze20_out1,
+                concat7_out1,
+                shape5_out1,
+                unsqueeze21_out1,
                 range5_out1,
                 reducesum1_out1,
-                shape3_out1,
-                constant375_out1,
-                add4_out1,
+                constant374_out1,
+                add3_out1,
                 constant369_out1,
             );
-        (transpose66_out1, mul129_out1, linear1_out1, sub2_out1)
+        (transpose128_out1, mul129_out1, linear1_out1, sub3_out1)
     }
 }

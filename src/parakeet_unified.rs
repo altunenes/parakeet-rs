@@ -1,4 +1,5 @@
-use crate::audio::{self, load_audio};
+use crate::audio::{self, load_audio, to_mono};
+use crate::batch;
 use crate::config::PreprocessorConfig;
 use crate::decoder::{TimedToken, TranscriptionResult};
 use crate::error::{Error, Result};
@@ -8,7 +9,8 @@ use crate::model_unified::{ParakeetUnifiedModel, UnifiedModelConfig, AUTO_PROMPT
 use crate::nemotron::SentencePieceVocab;
 use crate::timestamps::{process_timestamps, TimestampMode};
 use crate::transcriber::Transcriber;
-use ndarray::Array3;
+use crate::transducer::{self, Transducer};
+use ndarray::{s, Array2, Array3};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -161,6 +163,8 @@ pub struct ParakeetUnified {
     /// The hotwords and their alpha, see [`ParakeetUnified::set_hotwords`].
     hotwords: Option<(Arc<Hotwords>, f32)>,
     hotword_state: usize,
+    /// Longest piece the encoder gets offline, in samples. `None`: any length.
+    chunk: Option<usize>,
 }
 
 impl ParakeetUnifiedHandle {
@@ -292,6 +296,7 @@ impl ParakeetUnified {
             accumulated_timed_tokens: Vec::new(),
             hotwords: None,
             hotword_state: 0,
+            chunk: Some(batch::DEFAULT_CHUNK),
         })
     }
 
@@ -311,6 +316,13 @@ impl ParakeetUnified {
             })?;
         self.prompt_index = Some(index);
         Ok(())
+    }
+
+    /// Offline only: longer audio is cut at pauses into pieces of up to `seconds` (default 60, at
+    /// least 5) and joined back. `None` gives the encoder the whole audio: more context, but
+    /// memory grows fast.
+    pub fn set_chunk_seconds(&mut self, seconds: Option<f32>) {
+        self.chunk = seconds.map(batch::chunk_samples);
     }
 
     pub fn streaming_config(&self) -> UnifiedStreamingConfig {
@@ -622,21 +634,80 @@ impl ParakeetUnified {
         channels: u16,
         mode: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
-        let (encoded, frame_count) = self.encode_offline(audio, sample_rate, channels)?;
-        let tokens = self.decode_encoder_frames(&encoded, 0, frame_count, 0, None)?;
+        self.reset();
+        let tokens = self
+            .offline_tokens(vec![audio], sample_rate, channels)
+            .pop()
+            .expect("one result per clip")?;
         self.accumulated_tokens = tokens.iter().map(|(id, _)| *id).collect();
         self.accumulated_timed_tokens = self.tokens_to_timed(&tokens);
+        Ok(self.to_result(&tokens, mode))
+    }
 
-        let text = self.get_transcript();
-        let timed = match mode {
-            Some(m) => process_timestamps(&self.accumulated_timed_tokens, m),
-            None => self.accumulated_timed_tokens.clone(),
+    /// Greedy decoding of whole clips: the tokens of each and their encoder frames. The streaming
+    /// state is not used.
+    fn offline_tokens(
+        &self,
+        clips: Vec<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Vec<Result<Vec<(usize, usize)>>> {
+        let (config, cache) = (&self.preprocessor_config, &self.feature_cache);
+        let mut features = Vec::new();
+        let starts = clips
+            .into_iter()
+            .map(|audio| {
+                let audio = to_mono(audio, channels);
+                let pieces = batch::split_features(&audio, sample_rate, self.chunk, config, cache)?;
+                let (starts, pieces): (Vec<_>, Vec<_>) =
+                    pieces.into_iter().map(|(f, p)| (f.start, p)).unzip();
+                features.extend(pieces);
+                Ok(starts)
+            })
+            .collect();
+        let hypotheses = match self.model.lock() {
+            Ok(mut model) => {
+                let limits = model.limits;
+                let mut offline = Offline {
+                    model: &mut model,
+                    prompt_index: self.prompt_index,
+                    hotwords: self.hotwords.as_ref().map(|(h, alpha)| (&**h, *alpha)),
+                };
+                transducer::run(&mut offline, &features, limits)
+            }
+            Err(e) => {
+                let e = Error::Model(format!("Failed to acquire model lock: {e}"));
+                batch::same_error(e, features.len())
+            }
         };
+        batch::regroup(starts, hypotheses)
+            .into_iter()
+            .map(|pieces| {
+                let pieces = pieces?.into_iter();
+                Ok(pieces
+                    .flat_map(|(start, piece)| {
+                        let frames = piece.frames.into_iter().map(move |f| f + start);
+                        piece.tokens.into_iter().zip(frames)
+                    })
+                    .collect())
+            })
+            .collect()
+    }
 
-        Ok(TranscriptionResult {
-            text,
-            tokens: timed,
-        })
+    fn to_result(
+        &self,
+        tokens: &[(usize, usize)],
+        mode: Option<TimestampMode>,
+    ) -> TranscriptionResult {
+        let ids: Vec<usize> = tokens.iter().map(|&(id, _)| id).collect();
+        let timed = self.tokens_to_timed(tokens);
+        TranscriptionResult {
+            text: self.vocab.decode(&ids),
+            tokens: match mode {
+                Some(m) => process_timestamps(&timed, m),
+                None => timed,
+            },
+        }
     }
 
     /// Resets the stream and runs the encoder over the whole of `audio`; returns
@@ -828,6 +899,70 @@ impl Transcriber for ParakeetUnified {
         mode: Option<TimestampMode>,
     ) -> Result<TranscriptionResult> {
         self.transcribe_offline(audio, sample_rate, channels, mode)
+    }
+
+    fn transcribe_batch(
+        &mut self,
+        clips: Vec<Vec<f32>>,
+        sample_rate: u32,
+        channels: u16,
+        mode: Option<TimestampMode>,
+    ) -> Vec<Result<TranscriptionResult>> {
+        self.offline_tokens(clips, sample_rate, channels)
+            .into_iter()
+            .map(|tokens| Ok(self.to_result(&tokens?, mode)))
+            .collect()
+    }
+}
+
+/// The model as used for whole clips.
+struct Offline<'a> {
+    model: &'a mut ParakeetUnifiedModel,
+    prompt_index: Option<i64>,
+    hotwords: Option<(&'a Hotwords, f32)>,
+}
+
+impl Transducer for Offline<'_> {
+    type Clip = Array2<f32>;
+
+    fn frames(clip: &Array2<f32>) -> usize {
+        clip.nrows()
+    }
+
+    fn blank_id(&self) -> usize {
+        self.model.config.blank_id
+    }
+
+    fn lstm_shape(&self) -> (usize, usize) {
+        let config = &self.model.config;
+        (config.decoder_lstm_layers, config.decoder_lstm_dim)
+    }
+
+    fn hotwords(&self) -> Option<(&Hotwords, f32)> {
+        self.hotwords
+    }
+
+    fn encode(&mut self, clips: &[&Array2<f32>]) -> Result<Vec<Array2<f32>>> {
+        let (encoded, frames) = self.model.encode(clips, self.prompt_index)?;
+        Ok(encoded
+            .outer_iter()
+            .zip(frames)
+            .map(|(row, frames)| {
+                let frames = (frames.max(0) as usize).min(row.ncols());
+                row.slice(s![.., ..frames]).to_owned()
+            })
+            .collect())
+    }
+
+    fn joint(
+        &mut self,
+        frames: Array3<f32>,
+        last_tokens: Vec<i32>,
+        state_h: Array3<f32>,
+        state_c: Array3<f32>,
+    ) -> Result<(Vec<f32>, Array3<f32>, Array3<f32>)> {
+        let (logits, state_h, state_c) = self.model.joint(frames, last_tokens, state_h, state_c)?;
+        Ok((logits.to_vec(), state_h, state_c))
     }
 }
 

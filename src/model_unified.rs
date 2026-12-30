@@ -1,9 +1,10 @@
+use crate::batch::Limits;
 #[cfg(feature = "burn")]
 use crate::burn_backend::unified::{UnifiedDecoderJoint, UnifiedEncoder};
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 #[cfg(feature = "ort")]
-use crate::tensor_utils::{extract_3d_f32, extract_4d_f32, extract_flat_f32, extract_scalar_i64};
+use crate::tensor_utils::{extract_1d_i64, extract_3d_f32, extract_4d_f32, extract_flat_f32};
 use ndarray::{s, Array1, Array2, Array3, Array4};
 #[cfg(feature = "ort")]
 use ort::session::Session;
@@ -39,6 +40,7 @@ pub struct ParakeetUnifiedModel {
     pub config: UnifiedModelConfig,
     /// The multilingual export takes a language id (`prompt_index`) on the encoder.
     pub has_prompt: bool,
+    pub(crate) limits: Limits,
 }
 
 /// The encoder graph, on whichever backend the execution configuration selects.
@@ -64,6 +66,7 @@ impl ParakeetUnifiedModel {
         config: UnifiedModelConfig,
     ) -> Result<Self> {
         let model_dir = model_dir.as_ref();
+        let limits = Limits::new(&exec_config);
         // burn runs fp32 exports only, so it skips int8 files.
         let int8 = !exec_config.execution_provider.is_burn();
         let encoder_path = Self::find_encoder(model_dir, int8)?;
@@ -82,6 +85,7 @@ impl ParakeetUnifiedModel {
                 encoder: Encoder::Burn(Box::new(encoder)),
                 decoder_joint: DecoderJoint::Burn(Box::new(decoder)),
                 config,
+                limits,
             });
         }
         #[cfg(feature = "ort")]
@@ -94,6 +98,7 @@ impl ParakeetUnifiedModel {
                 encoder: Encoder::Ort(encoder),
                 decoder_joint: DecoderJoint::Ort(decoder_joint),
                 config,
+                limits,
             })
         }
         #[cfg(not(feature = "ort"))]
@@ -145,42 +150,58 @@ impl ParakeetUnifiedModel {
         features: &Array2<f32>,
         prompt_index: Option<i64>,
     ) -> Result<(Array3<f32>, i64)> {
-        let time_steps = features.shape()[0];
-        let feature_size = features.shape()[1];
+        let (encoded, lengths) = self.encode(&[features], prompt_index)?;
+        Ok((encoded, lengths[0]))
+    }
 
-        let input = features
-            .t()
-            .to_shape((1, feature_size, time_steps))
-            .map_err(|e| Error::Model(format!("Failed to build encoder input: {e}")))?
-            .to_owned();
+    /// Encodes clips in one run, padded to the longest: `[batch, dim, frames]` and the valid
+    /// frames of each.
+    pub(crate) fn encode(
+        &mut self,
+        clips: &[&Array2<f32>],
+        prompt_index: Option<i64>,
+    ) -> Result<(Array3<f32>, Vec<i64>)> {
+        let time = clips.iter().map(|c| c.nrows()).max().unwrap_or(0);
+        let mels = clips.first().map_or(0, |c| c.ncols());
+        let mut input = Array3::<f32>::zeros((clips.len(), mels, time));
+        for (mut row, clip) in input.outer_iter_mut().zip(clips) {
+            row.slice_mut(s![.., ..clip.nrows()]).assign(&clip.t());
+        }
+        let lengths: Vec<i64> = clips.iter().map(|c| c.nrows() as i64).collect();
+        let prompt = prompt_index.unwrap_or(AUTO_PROMPT);
 
-        match &mut self.encoder {
+        let (encoded, frames) = match &mut self.encoder {
             #[cfg(feature = "ort")]
             Encoder::Ort(session) => {
-                let input_length = Array1::from_vec(vec![time_steps as i64]);
-
                 let mut inputs = ort::inputs!(
                     "audio_signal" => ort::value::Value::from_array(input)?,
-                    "length" => ort::value::Value::from_array(input_length)?
+                    "length" => ort::value::Value::from_array(Array1::from_vec(lengths))?
                 );
                 if self.has_prompt {
-                    let index = Array1::from_vec(vec![prompt_index.unwrap_or(AUTO_PROMPT)]);
+                    let index = Array1::from_elem(clips.len(), prompt);
                     inputs.push((
                         "prompt_index".into(),
                         ort::value::Value::from_array(index)?.into(),
                     ));
                 }
                 let outputs = session.run(inputs)?;
-
-                let encoder_out = extract_3d_f32(&outputs["outputs"], "encoder output")?;
-                let encoded_len =
-                    extract_scalar_i64(&outputs["encoded_lengths"], "encoder lengths")?;
-
-                Ok((encoder_out, encoded_len))
+                let frames = extract_1d_i64(&outputs["encoded_lengths"], "encoder lengths")?;
+                (
+                    extract_3d_f32(&outputs["outputs"], "encoder output")?,
+                    frames.to_vec(),
+                )
             }
             #[cfg(feature = "burn")]
-            Encoder::Burn(encoder) => encoder.run(input.view(), prompt_index.unwrap_or(AUTO_PROMPT)),
+            Encoder::Burn(encoder) => encoder.run(input.view(), lengths, prompt)?,
+        };
+        if encoded.shape()[0] != clips.len() || frames.len() != clips.len() {
+            return Err(Error::Model(format!(
+                "encoder returned {} clips for a batch of {}",
+                encoded.shape()[0],
+                clips.len()
+            )));
         }
+        Ok((encoded, frames))
     }
 
     pub fn run_decoder(
@@ -190,18 +211,37 @@ impl ParakeetUnifiedModel {
         state_1: &Array3<f32>,
         state_2: &Array3<f32>,
     ) -> Result<(Array1<f32>, Array3<f32>, Array3<f32>)> {
+        self.joint(
+            encoder_frame.clone(),
+            vec![target_token],
+            state_1.clone(),
+            state_2.clone(),
+        )
+    }
+
+    /// One decoder/joint run for encoder frames `[batch, dim, 1]`, one token per clip and the
+    /// states `[layers, batch, hidden]`. Returns the logits, row by row, and the new states.
+    pub(crate) fn joint(
+        &mut self,
+        frames: Array3<f32>,
+        tokens: Vec<i32>,
+        state_1: Array3<f32>,
+        state_2: Array3<f32>,
+    ) -> Result<(Array1<f32>, Array3<f32>, Array3<f32>)> {
         match &mut self.decoder_joint {
             #[cfg(feature = "ort")]
             DecoderJoint::Ort(session) => {
-                let targets = Array2::from_elem((1, 1), target_token);
-                let target_length = Array1::from_elem(1, 1i32);
+                let batch = tokens.len();
+                let targets = Array2::from_shape_vec((batch, 1), tokens)
+                    .map_err(|e| Error::Model(format!("Failed to create targets: {e}")))?;
+                let target_length = Array1::from_elem(batch, 1i32);
 
                 let outputs = session.run(ort::inputs![
-                    "encoder_outputs" => ort::value::Value::from_array(encoder_frame.clone())?,
+                    "encoder_outputs" => ort::value::Value::from_array(frames)?,
                     "targets" => ort::value::Value::from_array(targets)?,
                     "target_length" => ort::value::Value::from_array(target_length)?,
-                    "input_states_1" => ort::value::Value::from_array(state_1.clone())?,
-                    "input_states_2" => ort::value::Value::from_array(state_2.clone())?
+                    "input_states_1" => ort::value::Value::from_array(state_1)?,
+                    "input_states_2" => ort::value::Value::from_array(state_2)?
                 ])?;
 
                 let logits = extract_flat_f32(&outputs["outputs"], "logits")?;
@@ -211,12 +251,9 @@ impl ParakeetUnifiedModel {
                 Ok((logits, new_state_1, new_state_2))
             }
             #[cfg(feature = "burn")]
-            DecoderJoint::Burn(decoder) => decoder.step(
-                encoder_frame.view(),
-                target_token,
-                state_1.view(),
-                state_2.view(),
-            ),
+            DecoderJoint::Burn(decoder) => {
+                decoder.step(frames.view(), &tokens, state_1.view(), state_2.view())
+            }
         }
     }
 
@@ -312,7 +349,7 @@ impl ParakeetUnifiedModel {
                     let s2 = state_2.slice(s![.., b..b + 1, ..]);
                     for t in 0..time {
                         let frame = frames.slice(s![.., .., t..t + 1]);
-                        let (row, n1, n2) = decoder.step(frame, token, s1, s2)?;
+                        let (row, n1, n2) = decoder.step(frame, &[token], s1, s2)?;
                         logits.extend(row);
                         // The new state does not depend on the frame.
                         next_1.slice_mut(s![.., b..b + 1, ..]).assign(&n1);
