@@ -9,12 +9,8 @@ cargo run --example raw 6_speakers.wav
 cargo run --example raw 6_speakers.wav tdt
 cargo run --example raw 6_speakers.wav tdt ./parakeet-ultra   # any TDT folder, e.g. Moondream's Parakeet Ultra
 
-WARNING: TDT model has sequence length limitations (~8-10 minutes max).
-For longer audio files, you must split into chunks (e.g., 5-minute segments)
-and transcribe each chunk separately. Attempting to transcribe 25+ minute
-audio files in one call will cause ONNX runtime errors.
-Otherwise you will likely get a error like:
-"Error: Ort(Error { code: RuntimeException, msg: "Non-zero status code returned while running Add node. Name:'/layers.0/self_attn/Add_2' Status Message: /Users/runner/work/ort-artifacts/ort-artifacts/onnxruntime/onnxruntime/core/providers/cpu/math/element_wise_ops.h:540 void onnxruntime::BroadcastIterator::Init(ptrdiff_t, ptrdiff_t) axis == 1 || axis == largest was false. })"
+Long audio: over 60 s it's cut at pauses and the text is joined back.
+On a GPU, add `.with_max_batch_size(8)` to the config to make it faster.
 */
 
 use parakeet_rs::{ExecutionConfig, Parakeet, ParakeetTDT, TimestampMode, Transcriber};

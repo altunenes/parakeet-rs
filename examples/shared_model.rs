@@ -14,7 +14,7 @@ cargo run --release --example shared_model ./unified audio.wav unified
 
 Nemotron (600M): https://huggingface.co/altunenes/parakeet-rs/tree/main/nemotron-speech-streaming-en-0.6b
 EOU (120M): https://huggingface.co/altunenes/parakeet-rs/tree/main/realtime_eou_120m-v1-onnx
-Unified: https://huggingface.co/bobNight/parakeet-unified-en-0.6b-onnx/tree/main
+Unified: https://huggingface.co/altunenes/parakeet-rs/tree/main/parakeet-unified-en-0.6b
 */
 
 use parakeet_rs::{
