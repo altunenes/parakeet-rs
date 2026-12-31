@@ -257,7 +257,7 @@ model.set_hotwords(&["Javert", "TF-IDF"], 1.0); // alpha, see the docs for good 
 
 ### Batching
 
-Off by default. On a GPU it makes many files, or one long file, faster:
+Off by default. On a GPU it makes long audio faster:
 ```rust
 let config = ExecutionConfig::new()
     .with_environment(parakeet_rs::ort::init().build()?)
@@ -266,12 +266,12 @@ let config = ExecutionConfig::new()
     .with_max_batch_seconds(90.0); // audio per batch: 90 fits a 6 GB GPU, raise it if you have more
 let mut parakeet = ParakeetTDT::from_pretrained("./tdt", Some(config))?;
 
-// long audio is cut in pieces that run together, also with transcribe_samples
-let result = parakeet.transcribe_file("meeting.wav", None)?;
-// many clips: one result per clip
-let results = parakeet.transcribe_batch(clips, 16000, 1, None);
-// same for diarization
-let results = diarizer.diarize_batch(clips, 16000, 1);
+// same call as always (or transcribe_file): long audio is cut in pieces that run together
+let result = parakeet.transcribe_samples(audio, 16000, 1, Some(TimestampMode::Sentences))?;
+
+// many clips at once, one result per clip:
+// parakeet.transcribe_batch(clips, 16000, 1, None)
+// diarizer.diarize_batch(clips, 16000, 1), a single diarize() doesn't get faster
 ```
 It works the same on burn, with `ExecutionProvider::BurnWgpu` for example. Streaming models ignore it.
 
