@@ -33,6 +33,8 @@ Compare with ONNX Runtime (default features plus wgpu; device: cpu | gpu | ort):
 The first GPU run on a machine compiles and tunes kernels for each new range of audio lengths,
 which takes seconds. Results are cached on disk, so later runs and later launches are fast:
 an app can transcribe a short clip at startup to warm up.
+
+On a GPU, add `.with_max_batch_size(8)` to the config to make long audio faster.
 */
 
 use parakeet_rs::{

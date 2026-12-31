@@ -266,13 +266,14 @@ let config = ExecutionConfig::new()
     .with_max_batch_seconds(90.0); // audio per batch: 90 fits a 6 GB GPU, raise it if you have more
 let mut parakeet = ParakeetTDT::from_pretrained("./tdt", Some(config))?;
 
-// a long file is cut in pieces that run together
+// long audio is cut in pieces that run together, also with transcribe_samples
 let result = parakeet.transcribe_file("meeting.wav", None)?;
 // many clips: one result per clip
 let results = parakeet.transcribe_batch(clips, 16000, 1, None);
 // same for diarization
 let results = diarizer.diarize_batch(clips, 16000, 1);
 ```
+It works the same on burn, with `ExecutionProvider::BurnWgpu` for example. Streaming models ignore it.
 
 
 ## GPU and backends
